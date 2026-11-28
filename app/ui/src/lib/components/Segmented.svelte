@@ -1,18 +1,22 @@
 <script lang="ts" generics="T extends string">
+  // A row of slanted plates; the chosen one is lit in volt.
   let {
     options,
     value,
     onchange,
     label = "",
+    big = false,
   }: {
     options: { value: T; label: string }[];
     value: T;
     onchange: (v: T) => void;
     label?: string;
+    /** Display type, for page-level tabs. */
+    big?: boolean;
   } = $props();
 </script>
 
-<div class="seg bevel" role="radiogroup" aria-label={label}>
+<div class="seg" class:big role="radiogroup" aria-label={label}>
   {#each options as o (o.value)}
     <button
       type="button"
@@ -26,30 +30,39 @@
 
 <style>
   .seg {
-    display: inline-flex;
+    display: flex;
     flex-wrap: wrap;
-    background: var(--bg-2);
-    border: 1px solid var(--line-2);
-    border-radius: var(--cut-sm);
-    padding: 3px;
-    gap: 2px;
+    gap: 5px;
+    padding-left: 3px;
   }
   button {
-    border: 1px solid transparent;
-    background: transparent;
-    padding: 6px 13px;
-    border-radius: 4px;
-    color: var(--muted);
+    --b-bg: var(--ink-2);
+    --b-bg-hover: var(--ink-3);
+    color: var(--text-2);
+    padding: 7px 15px;
+    font-size: 12.5px;
   }
   button:hover {
-    background: var(--panel-2);
-    border-color: transparent;
     color: var(--text);
   }
   button.active {
-    background: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    color: var(--accent);
-    box-shadow: inset 0 -2px 0 var(--accent);
+    --b-bg: var(--volt);
+    --b-bg-hover: var(--volt);
+    color: var(--volt-ink);
+    font-weight: 800;
+  }
+  .big {
+    gap: 6px;
+  }
+  .big button {
+    padding: 9px 20px 8px;
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 850;
+    font-stretch: 66%;
+    font-size: 17px;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
   }
 </style>

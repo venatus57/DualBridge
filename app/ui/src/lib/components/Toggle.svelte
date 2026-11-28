@@ -16,68 +16,86 @@
 
 <label class="toggle" class:disabled>
   <span class="text">
-    <span>{label}</span>
+    <span class="name">{label}</span>
     {#if hint}<span class="hint">{hint}</span>{/if}
   </span>
-  <input type="checkbox" bind:checked {disabled} onchange={() => onchange?.(checked)} />
-  <span class="switch bevel" aria-hidden="true"></span>
+  <input type="checkbox" role="switch" bind:checked {disabled} onchange={() => onchange?.(checked)} />
+  <span class="switch" aria-hidden="true"><span class="knob"></span></span>
 </label>
 
 <style>
   .toggle {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 16px;
     cursor: pointer;
   }
   .toggle.disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
   }
   .text {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+  }
+  .name {
+    font-weight: 550;
   }
   input {
     position: absolute;
     opacity: 0;
     pointer-events: none;
   }
+  /* A slanted track with a block that slides across. */
   .switch {
     flex: none;
-    width: 42px;
-    height: 22px;
-    border-radius: 5px;
-    background: var(--bg-2);
-    border: 1px solid var(--line-2);
     position: relative;
-    transition: background 0.2s, border-color 0.2s, box-shadow 0.2s;
+    width: 48px;
+    height: 22px;
+    margin-right: 4px;
   }
-  .switch::after {
+  .switch::before {
     content: "";
     position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 14px;
+    inset: 0;
+    transform: skewX(var(--skew));
+    background: var(--ink-3);
+    border: 1px solid var(--line-2);
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      box-shadow 0.2s;
+  }
+  .knob {
+    position: absolute;
+    top: 4px;
+    left: 5px;
+    width: 15px;
     height: 14px;
-    border-radius: 3px;
-    background: var(--dim);
-    transition: transform 0.2s cubic-bezier(0.3, 0.7, 0.3, 1.3), background 0.2s;
+    transform: skewX(var(--skew));
+    background: var(--text-3);
+    transition:
+      transform 0.25s var(--ease-punch),
+      background 0.15s;
   }
-  input:checked + .switch {
-    background: var(--accent-soft);
-    border-color: var(--accent);
-    box-shadow: 0 0 14px -4px var(--accent);
+  .toggle:not(.disabled):hover .knob {
+    background: var(--text-2);
   }
-  input:checked + .switch::after {
-    transform: translateX(20px);
-    background: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
+  input:checked + .switch::before {
+    background: var(--volt);
+    border-color: var(--volt);
+    box-shadow: 0 0 20px -6px var(--volt);
   }
-  input:focus-visible + .switch {
-    outline: 1px solid var(--accent);
-    outline-offset: 2px;
+  input:checked + .switch .knob {
+    transform: translateX(23px) skewX(var(--skew));
+    background: var(--volt-ink);
+  }
+  input:focus-visible + .switch::before {
+    box-shadow:
+      0 0 0 2px var(--ink-0),
+      0 0 0 4px var(--volt);
   }
 </style>

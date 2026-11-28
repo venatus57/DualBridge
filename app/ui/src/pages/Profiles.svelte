@@ -122,7 +122,7 @@
     <div class="row">
       <h2>{title}</h2>
       <div class="spacer"></div>
-      <button class="ghost small" onclick={() => { Object.assign(s, defaultMapping().left_stick); save(); }}>↺</button>
+      <button class="ghost icon" aria-label="reset" onclick={() => { Object.assign(s, defaultMapping().left_stick); save(); }}>↺</button>
     </div>
     <div class="stick-grid">
       <StickTest config={s} x={which === "left" ? firstController?.input.lx : firstController?.input.rx} y={which === "left" ? firstController?.input.ly : firstController?.input.ry} />
@@ -137,12 +137,12 @@
           {/if}
           <Slider label={t("profiles.diagonalWidth")} hint={t("profiles.diagonalWidth.hint")} bind:value={s.diagonal_width} min={0} max={60} step={5} format={(v) => `${v}°`} onchange={save} />
         {:else}
-        <Slider label={t("profiles.deadzone")} hint={t("profiles.deadzone.hint")} bind:value={s.deadzone} min={0} max={0.5} step={0.01} format={pct} onchange={save} />
-        <Slider label={t("profiles.antiDeadzone")} hint={t("profiles.antiDeadzone.hint")} bind:value={s.anti_deadzone} min={0} max={0.5} step={0.01} format={pct} onchange={save} />
-        <Slider label={t("profiles.outer")} bind:value={s.outer} min={0.5} max={1} step={0.01} format={pct} onchange={save} />
-        <Slider label={t("profiles.curve")} hint={t("profiles.curve.hint")} bind:value={s.curve} min={0.3} max={3} step={0.05} format={(v) => v.toFixed(2)} onchange={save} />
+          <Slider label={t("profiles.deadzone")} hint={t("profiles.deadzone.hint")} bind:value={s.deadzone} min={0} max={0.5} step={0.01} format={pct} onchange={save} />
+          <Slider label={t("profiles.antiDeadzone")} hint={t("profiles.antiDeadzone.hint")} bind:value={s.anti_deadzone} min={0} max={0.5} step={0.01} format={pct} onchange={save} />
+          <Slider label={t("profiles.outer")} bind:value={s.outer} min={0.5} max={1} step={0.01} format={pct} onchange={save} />
+          <Slider label={t("profiles.curve")} hint={t("profiles.curve.hint")} bind:value={s.curve} min={0.3} max={3} step={0.05} format={(v) => v.toFixed(2)} onchange={save} />
         {/if}
-        <div class="row">
+        <div class="inverts">
           <Toggle label={t("profiles.invertX")} bind:checked={s.invert_x} onchange={save} />
           <Toggle label={t("profiles.invertY")} bind:checked={s.invert_y} onchange={save} />
         </div>
@@ -152,27 +152,27 @@
 {/snippet}
 
 <section class="page">
-  <PageHeader index={3} glyph="square" color="var(--sqr)" title={t("profiles.title")} subtitle={t("profiles.subtitle")} />
+  <PageHeader num={3} title={t("profiles.title")} subtitle={t("profiles.subtitle")} />
 
   <div class="layout">
-    <aside class="card list">
+    <aside class="list">
       {#each app.settings.profiles as p, i (p.name)}
         <button class="item" class:active={p.name === profile.name} onclick={() => select(p.name)}>
-          <span class="idx mono">{String(i + 1).padStart(2, "0")}</span>
+          <span class="idx">{String(i + 1).padStart(2, "0")}</span>
           <span class="name">{p.name}</span>
-          <span class="muted small">
-            {#if i === 0}{t("profiles.default")}{:else if p.games.length}<Icon name="game" size={12} /> {p.games.length}{/if}
+          <span class="meta">
+            {#if i === 0}{t("profiles.default")}{:else if p.games.length}<Icon name="game" size={12} />{p.games.length}{/if}
           </span>
         </button>
       {/each}
       <div class="divider"></div>
-      <button onclick={() => create()}><Icon name="plus" size={14} /> {t("profiles.new")}</button>
-      <button onclick={() => create(profile)}><Icon name="copy" size={14} /> {t("profiles.duplicate")}</button>
-      <button class="danger" disabled={isDefault} onclick={remove}><Icon name="trash" size={14} /> {t("profiles.delete")}</button>
+      <button class="ghost" onclick={() => create()}><Icon name="plus" size={14} /> {t("profiles.new")}</button>
+      <button class="ghost" onclick={() => create(profile)}><Icon name="copy" size={14} /> {t("profiles.duplicate")}</button>
+      <button class="ghost danger" disabled={isDefault} onclick={remove}><Icon name="trash" size={14} /> {t("profiles.delete")}</button>
     </aside>
 
     <div class="stack editor">
-      <Segmented options={tabs} value={tab} onchange={(v) => (tab = v)} />
+      <Segmented big options={tabs} value={tab} onchange={(v) => (tab = v)} />
 
       {#if tab === "general"}
         <div class="card stack">
@@ -208,7 +208,7 @@
           {:else}
             <div class="chips">
               {#each profile.games as g, i (g)}
-                <span class="chip bevel"><Icon name="game" size={13} />{g}<button class="ghost icon" aria-label="remove" onclick={() => { profile.games.splice(i, 1); save(); }}><Icon name="x" size={12} /></button></span>
+                <span class="chip"><Icon name="game" size={13} />{g}<button class="ghost icon" aria-label="remove" onclick={() => { profile.games.splice(i, 1); save(); }}><Icon name="x" size={12} /></button></span>
               {/each}
             </div>
           {/if}
@@ -248,7 +248,8 @@
             <div class="card stack">
               <h2>{title}</h2>
               {#if live !== undefined}
-                <div class="meter"><div style="width:{(live / 255) * 100}%"></div>
+                <div class="meter">
+                  <div style="width:{(live / 255) * 100}%"></div>
                   <span class="mark" style="left:{(tc.deadzone / 255) * 100}%"></span>
                   <span class="mark" style="left:{(tc.max / 255) * 100}%"></span>
                 </div>
@@ -259,10 +260,8 @@
           {/each}
         </div>
         <div class="card stack">
-          <div class="field">
-            <h2>{t("profiles.adaptive")}</h2>
-            <span class="hint">{t("profiles.adaptive.hint")}</span>
-          </div>
+          <h2>{t("profiles.adaptive")}</h2>
+          <span class="hint">{t("profiles.adaptive.hint")}</span>
           <div class="grid-triggers">
             <TriggerEffectEditor title="L2" effect={profile.left_trigger} onchange={(e) => { profile.left_trigger = e; save(); }} />
             <TriggerEffectEditor title="R2" effect={profile.right_trigger} onchange={(e) => { profile.right_trigger = e; save(); }} />
@@ -281,59 +280,87 @@
 <style>
   .layout {
     display: grid;
-    grid-template-columns: 230px 1fr;
-    gap: 18px;
+    grid-template-columns: 236px 1fr;
+    gap: 22px;
     align-items: start;
   }
+
+  /* Profile list: stacked plates, the edited one lit in volt. */
   .list {
+    position: sticky;
+    top: 16px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px;
-    position: sticky;
-    top: 0;
+    gap: 5px;
+    padding-left: 4px;
   }
-  .list > button {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  .list > button:not(.item) {
+    justify-content: flex-start;
+    color: var(--text-2);
+  }
+  .list > button:not(.item):hover {
+    color: var(--text);
+  }
+  .list > .danger:not(:disabled):hover {
+    color: var(--hot);
   }
   .item {
+    --b-bg: var(--ink-1);
+    --b-bg-hover: var(--ink-2);
+    --b-line: var(--line);
     display: flex;
     align-items: center;
-    gap: 10px;
-    background: transparent;
-    border-color: transparent;
+    gap: 11px;
+    padding: 11px 14px;
     text-align: left;
-    position: relative;
   }
   .item.active {
-    background: linear-gradient(90deg, color-mix(in srgb, var(--sqr) 14%, transparent), transparent);
-    border-color: color-mix(in srgb, var(--sqr) 35%, transparent);
+    --b-bg: var(--volt);
+    --b-bg-hover: var(--volt);
+    --b-line: var(--volt);
+    color: var(--volt-ink);
   }
   .item.active::before {
-    content: "";
-    position: absolute;
-    left: -11px;
-    top: 7px;
-    bottom: 7px;
-    width: 2px;
-    background: var(--sqr);
-    box-shadow: 0 0 10px var(--sqr);
+    box-shadow: 0 0 26px -8px var(--volt);
   }
   .idx {
+    font-family: var(--font-mono);
+    font-stretch: 80%;
     font-size: 10px;
-    color: var(--dim);
+    color: var(--text-3);
   }
   .item.active .idx {
-    color: var(--sqr);
+    color: color-mix(in srgb, var(--volt-ink) 55%, transparent);
   }
   .name {
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 850;
+    font-stretch: 68%;
+    font-size: 18px;
+    line-height: 1.05;
+    text-transform: uppercase;
   }
+  .meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-stretch: 80%;
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+  .item.active .meta {
+    color: color-mix(in srgb, var(--volt-ink) 65%, transparent);
+  }
+
   .editor {
     min-width: 0;
   }
@@ -343,50 +370,85 @@
     gap: 8px;
   }
   .chip {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 4px 3px 10px;
-    border-radius: 4px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
+    gap: 7px;
+    padding: 2px 4px 2px 12px;
+    font-family: var(--font-mono);
+    font-stretch: 85%;
+    font-size: 12px;
+  }
+  .chip::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    transform: skewX(var(--skew));
+    background: var(--ink-3);
+    border-left: 3px solid var(--volt);
   }
   .row input[type="text"] {
     flex: 1;
   }
+
   .buttons {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 8px 18px;
+    gap: 6px 22px;
   }
   .button-row {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 4px 8px;
-    border-left: 2px solid transparent;
-    transition: background 0.1s;
+    padding: 4px 4px 4px 14px;
+    transition: background 0.12s;
+  }
+  .button-row::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 7px;
+    bottom: 7px;
+    width: 4px;
+    transform: skewX(var(--skew));
+    background: var(--ink-4);
+    transition: background 0.12s;
   }
   .button-row:hover {
-    background: var(--bg-2);
+    background: var(--ink-2);
   }
+  /* Pressing the button on the controller shows which row it is. */
   .button-row.pressed {
-    background: var(--accent-soft);
-    border-left-color: var(--accent);
+    background: var(--volt-soft);
+    transition: none;
+  }
+  .button-row.pressed::before {
+    background: var(--volt);
+    box-shadow: 0 0 10px var(--volt);
+    transition: none;
   }
   .button-row select {
-    width: 170px;
+    width: 176px;
   }
   select.changed {
-    border-color: var(--sqr);
-    color: var(--sqr);
+    color: var(--volt);
+    border-bottom-color: var(--volt);
   }
+
   .stick-grid {
     display: grid;
-    grid-template-columns: 170px 1fr;
-    gap: 22px;
+    grid-template-columns: 176px 1fr;
+    gap: 26px;
     align-items: start;
+  }
+  .inverts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
   }
   .grid-triggers {
     display: grid;
@@ -395,20 +457,32 @@
   }
   .meter {
     position: relative;
-    height: 10px;
-    background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 10%), var(--bg-2);
-    border: 1px solid var(--line-2);
+    height: 12px;
+    margin: 2px 4px;
+    transform: skewX(var(--skew));
+    background:
+      repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 10%),
+      var(--ink-3);
   }
   .meter > div {
     height: 100%;
-    background: var(--accent);
-    box-shadow: 0 0 10px var(--accent);
+    background: var(--volt);
+    box-shadow: 0 0 12px var(--volt);
   }
   .mark {
     position: absolute;
-    top: -4px;
-    bottom: -4px;
+    top: -5px;
+    bottom: -5px;
     width: 2px;
+    margin-left: -1px;
     background: var(--warn);
+  }
+  @media (max-width: 960px) {
+    .layout {
+      grid-template-columns: 1fr;
+    }
+    .list {
+      position: static;
+    }
   }
 </style>

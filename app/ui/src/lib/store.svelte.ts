@@ -15,6 +15,8 @@ export const app = $state({
   editing: "Default",
   /** Controller (identity) whose own lighting is edited; null = the profile. */
   lightingTarget: null as string | null,
+  /** Controller (identity) to scroll to and highlight on the Controllers page. */
+  spotlight: null as string | null,
   wizard: false,
   toast: null as { text: string; error: boolean } | null,
   /** Newer release found, until installed or dismissed. */

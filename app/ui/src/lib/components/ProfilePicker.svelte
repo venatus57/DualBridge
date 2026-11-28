@@ -4,7 +4,7 @@
 </script>
 
 <label class="picker">
-  <span class="muted">{t("lighting.profile")}</span>
+  <span class="tag">{t("lighting.profile")}</span>
   <select
     value={app.editing}
     onchange={async (e) => {
@@ -23,9 +23,9 @@
   .picker {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
   }
   select {
-    min-width: 200px;
+    min-width: 210px;
   }
 </style>

@@ -1,29 +1,58 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../api";
   import { contrastText } from "../color";
   import { t } from "../i18n.svelte";
+  import { ledPattern, lightingOf, playerColor } from "../player";
   import { app, change, toast } from "../store.svelte";
   import type { ControllerView, PowerOffError } from "../types";
+  import ControllerMirror from "./ControllerMirror.svelte";
   import Icon from "./Icon.svelte";
-  import LiveInput from "./LiveInput.svelte";
 
+  // A player card: the controller's number, name and battery bar, and a live
+  // mirror of everything pressed on it.
   let { c }: { c: ControllerView } = $props();
 
   let renaming = $state(false);
   let newName = $state("");
+  let el: HTMLElement | undefined = $state();
+  let spot = $state(false);
 
-  const touchpad = $derived<[number, number] | null>(
-    c.model === "switch_pro" ? null : c.model === "dual_shock4" ? [1920, 942] : [1920, 1080],
-  );
+  const pc = $derived(playerColor(c));
+  const ink = $derived(contrastText(pc));
   const battery = $derived(c.battery);
   const batteryClass = $derived(
     battery.charging === "error" ? "bad" : battery.percent <= 15 && battery.charging === "discharging" ? "bad" : battery.percent <= 30 ? "warn" : "ok",
   );
-  const cells = $derived(Math.max(battery.percent > 0 ? 1 : 0, Math.ceil(battery.percent / 20)));
+  const charging = $derived(battery.charging === "charging" || battery.charging === "full");
+  const batteryState = $derived(
+    battery.charging === "charging"
+      ? t("controller.battery.charging")
+      : battery.charging === "full"
+        ? t("controller.battery.full")
+        : battery.charging === "error"
+          ? t("controller.battery.error")
+          : "",
+  );
+  const leds = $derived(ledPattern(lightingOf(c, app.settings), c.slot, battery.percent));
   const ms = (ns: number) => (ns / 1e6).toFixed(ns < 1e6 ? 3 : 2);
   const gameProfile = $derived(app.overview?.active_game_profile ?? null);
-
   const wired = $derived(c.transport === "usb");
+
+  // Clicking this player in the lobby strip scrolls here and flashes the card.
+  // Only `app.spotlight` is tracked: `c` changes with every input update.
+  $effect(() => {
+    const wanted = app.spotlight;
+    const identity = untrack(() => c.identity);
+    if (wanted !== identity || !el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    spot = true;
+    const timer = setTimeout(() => {
+      spot = false;
+      if (app.spotlight === identity) app.spotlight = null;
+    }, 1400);
+    return () => clearTimeout(timer);
+  });
 
   async function powerOff() {
     try {
@@ -47,14 +76,10 @@
   }
 </script>
 
-<article class="card controller" style="--light:{c.lightbar}">
-  <div class="lightbar" aria-hidden="true"></div>
-
+<article class="player" class:spot bind:this={el} style="--pc:{pc};--pc-ink:{ink}">
   <header>
-    <div class="slot bevel" style="background:{c.lightbar};color:{contrastText(c.lightbar)}" title={t("controller.slot", { n: c.slot })}>
-      {c.slot}
-    </div>
-    <div class="title">
+    <div class="pnum" title={t("controller.slot", { n: c.slot })}><span>P{c.slot}</span></div>
+    <div class="ident">
       {#if renaming}
         <!-- svelte-ignore a11y_autofocus -->
         <input
@@ -75,43 +100,45 @@
       <div class="meta">
         <span class="badge">{c.model_name}</span>
         <span class="badge">
-          <Icon name={c.transport === "usb" ? "usb" : "bluetooth"} size={13} />
+          <Icon name={c.transport === "usb" ? "usb" : "bluetooth"} size={12} />
           {c.transport === "usb" ? "USB" : "Bluetooth"}
         </span>
         {#if c.custom_lighting}
-          <span class="badge"><Icon name="light" size={13} />{t("controller.customLighting")}</span>
+          <span class="badge"><Icon name="light" size={12} />{t("controller.customLighting")}</span>
         {/if}
         {#if c.mic_muted}
-          <span class="badge warn"><Icon name="mic" size={13} />{t("controller.micMuted")}</span>
+          <span class="badge warn"><Icon name="mic" size={12} />{t("controller.micMuted")}</span>
         {/if}
       </div>
     </div>
-    <div class="side">
-      <div class="battery {batteryClass}" title="{battery.percent} %">
-        {#if battery.charging === "charging" || battery.charging === "full"}<Icon name="bolt" size={13} />{/if}
-        <span class="mono">{battery.percent}%</span>
-        <div class="cells">
-          {#each [0, 1, 2, 3, 4] as i (i)}
-            <span class:on={i < cells}></span>
-          {/each}
-        </div>
-      </div>
-      <div class="arrows">
-        <button class="icon ghost" disabled={c.slot <= 1} onclick={() => api.swapSlots(c.slot, c.slot - 1)} title={t("controller.moveLeft")} aria-label={t("controller.moveLeft")}>
-          <Icon name="left" size={16} />
-        </button>
-        <button class="icon ghost" disabled={c.slot >= 8} onclick={() => api.swapSlots(c.slot, c.slot + 1)} title={t("controller.moveRight")} aria-label={t("controller.moveRight")}>
-          <Icon name="right" size={16} />
-        </button>
-      </div>
+    <div class="moves">
+      <button class="icon ghost" disabled={c.slot <= 1} onclick={() => api.swapSlots(c.slot, c.slot - 1)} title={t("controller.moveLeft")} aria-label={t("controller.moveLeft")}>
+        <Icon name="left" size={16} />
+      </button>
+      <button class="icon ghost" disabled={c.slot >= 8} onclick={() => api.swapSlots(c.slot, c.slot + 1)} title={t("controller.moveRight")} aria-label={t("controller.moveRight")}>
+        <Icon name="right" size={16} />
+      </button>
     </div>
   </header>
 
-  <LiveInput input={c.input} {touchpad} />
+  <!-- Battery as a fighting-game health bar. -->
+  <div class="hp {batteryClass}" class:charging title="{t('controller.battery')} {battery.percent} %">
+    <span class="tag">{t("controller.battery")}</span>
+    <div class="hp-bar"><span class="hp-fill" style="width:{battery.percent}%"></span></div>
+    <span class="hp-num">{battery.percent}<small>%</small></span>
+    {#if batteryState}
+      <span class="hp-state">{#if charging}<Icon name="bolt" size={13} />{/if}{batteryState}</span>
+    {/if}
+  </div>
+
+  <div class="stage">
+    <span class="ghost-num" aria-hidden="true">P{c.slot}</span>
+    <ControllerMirror model={c.model} input={c.input} color={pc} light={c.lightbar} {leds} width={330} />
+  </div>
 
   <div class="controls">
     <label class="profile">
-      <span class="tag mono">{t("controller.profile")}</span>
+      <span class="tag">{t("controller.profile")}</span>
       <select
         value={app.settings.assignments[c.identity] ?? app.settings.profiles[0].name}
         onchange={(e) => change(api.assignProfile(c.identity, e.currentTarget.value))}
@@ -122,239 +149,340 @@
       </select>
     </label>
     {#if gameProfile}
-      <span class="badge ok" title={t("controller.gameProfile")}><Icon name="game" size={13} />{gameProfile}</span>
+      <span class="badge ok" title={t("controller.gameProfile")}><Icon name="game" size={12} />{gameProfile}</span>
     {/if}
     <div class="spacer"></div>
-    <button
-      onclick={() => {
-        app.lightingTarget = c.identity;
-        app.page = "lighting";
-      }}
-    >
-      <Icon name="light" size={15} />
-      {t("controller.editLighting")}
-    </button>
-    <button onclick={() => api.identify(c.slot)} title={t("controller.identify.hint")}>
-      <Icon name="pulse" size={15} />
-      {t("controller.identify")}
-    </button>
-    <button
-      class="power"
-      disabled={wired}
-      onclick={powerOff}
-      title={wired ? t("controller.powerOff.usb") : t("controller.powerOff.hint")}
-    >
-      <Icon name="power" size={15} />
-      {t("controller.powerOff")}
-    </button>
+    <div class="actions">
+      <button
+        onclick={() => {
+          app.lightingTarget = c.identity;
+          app.page = "lighting";
+        }}
+      >
+        <Icon name="light" size={15} />
+        {t("controller.editLighting")}
+      </button>
+      <button onclick={() => api.identify(c.slot)} title={t("controller.identify.hint")}>
+        <Icon name="pulse" size={15} />
+        {t("controller.identify")}
+      </button>
+      <button class="power" disabled={wired} onclick={powerOff} title={wired ? t("controller.powerOff.usb") : t("controller.powerOff.hint")}>
+        <Icon name="power" size={15} />
+        {t("controller.powerOff")}
+      </button>
+    </div>
   </div>
 
   <footer>
     {#if c.has_virtual}
-      <span class="status ok"><span class="led"></span>{t("controller.virtual.ok")}</span>
+      <span class="status ok"><i></i>{t("controller.virtual.ok")}</span>
     {:else if c.virtual_error}
-      <span class="status bad" title={c.virtual_error}><span class="led"></span>{t("controller.virtual.error")}</span>
+      <span class="status bad" title={c.virtual_error}><i></i>{t("controller.virtual.error")}</span>
     {:else}
-      <span class="status off"><span class="led"></span>{t("controller.virtual.off")}</span>
+      <span class="status off"><i></i>{t("controller.virtual.off")}</span>
     {/if}
     <div class="spacer"></div>
     <span class="latency" title={t("controller.latency.hint")}>
-      <span class="tag mono">{t("controller.latency")}</span>
-      <b class="num">{ms(c.latency.avg_ns)}</b><span class="num muted"> / {ms(c.latency.max_ns)} ms</span>
+      <span class="tag">{t("controller.latency")}</span>
+      <b class="num">{ms(c.latency.avg_ns)}</b><span class="num dim">/ {ms(c.latency.max_ns)} ms</span>
     </span>
   </footer>
 </article>
 
 <style>
-  .controller {
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    padding: 22px 22px 16px;
-    border-color: color-mix(in srgb, var(--light) 22%, var(--line));
-    background:
-      radial-gradient(120% 60% at 50% -10%, color-mix(in srgb, var(--light) 16%, transparent), transparent 70%),
-      var(--panel);
-  }
-  .lightbar {
-    position: absolute;
-    top: 0;
-    left: 18%;
-    right: 18%;
-    height: 3px;
-    background: var(--light);
-    box-shadow:
-      0 0 14px 1px var(--light),
-      0 0 40px 4px color-mix(in srgb, var(--light) 50%, transparent);
-    border-radius: 0 0 3px 3px;
-  }
-  header {
+  .player {
     position: relative;
     display: flex;
-    align-items: flex-start;
+    flex-direction: column;
     gap: 14px;
+    padding: 18px 22px 14px;
+    background:
+      linear-gradient(180deg, color-mix(in srgb, var(--pc) 8%, transparent), transparent 220px),
+      var(--ink-1);
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--pc);
+    transition: border-color 0.5s;
   }
-  .slot {
-    width: 42px;
-    height: 42px;
-    border-radius: 8px;
-    display: grid;
-    place-items: center;
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 20px;
-    box-shadow: 0 0 24px -2px var(--light);
+  .player.spot {
+    animation: spot 1.3s var(--ease-out);
+  }
+  @keyframes spot {
+    0%,
+    30% {
+      box-shadow:
+        0 0 0 2px var(--pc),
+        0 0 60px -8px var(--pc);
+      transform: scale(1.012);
+    }
+  }
+
+  /* Header: the player number hangs from the top edge like a jersey number. */
+  header {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .pnum {
+    position: relative;
+    isolation: isolate;
     flex: none;
+    margin: -21px 0 0 4px;
+    padding: 12px 15px 6px 13px;
+    color: var(--pc-ink);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 44px;
+    line-height: 0.9;
   }
-  .title {
+  .pnum::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    transform: skewX(var(--skew));
+    transform-origin: top;
+    background: var(--pc);
+    box-shadow: 0 10px 30px -10px var(--pc);
+    transition: background 0.5s;
+  }
+  .ident {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
+    padding-top: 2px;
   }
-  .title h2 {
+  .ident h2 {
     display: flex;
     align-items: center;
     gap: 4px;
-    font-size: 18px;
-    letter-spacing: 0.04em;
+    font-size: 24px;
   }
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    padding-right: 0.1em;
   }
   .rename {
     opacity: 0;
     transition: opacity 0.15s;
   }
-  .controller:hover .rename {
-    opacity: 0.7;
+  .player:hover .rename,
+  .rename:focus-visible {
+    opacity: 0.75;
   }
   .meta {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
+    padding-left: 2px;
   }
-  .side {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 6px;
-  }
-  .arrows {
-    display: flex;
-    margin-right: -6px;
-  }
-  .battery {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    white-space: nowrap;
-  }
-  .battery.ok {
-    color: var(--ok);
-  }
-  .battery.warn {
-    color: var(--warn);
-  }
-  .battery.bad {
-    color: var(--bad);
-  }
-  .cells {
+  .moves {
     display: flex;
     gap: 2px;
-    padding: 2px;
-    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+    margin-right: -6px;
   }
-  .cells span {
-    width: 5px;
-    height: 11px;
-    background: color-mix(in srgb, currentColor 14%, transparent);
-  }
-  .cells span.on {
-    background: currentColor;
-    box-shadow: 0 0 5px currentColor;
-  }
-  .controls {
-    position: relative;
+
+  /* Health bar. */
+  .hp {
+    --hpc: var(--ok);
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
+  }
+  .hp.warn {
+    --hpc: var(--warn);
+  }
+  .hp.bad {
+    --hpc: var(--hot);
+  }
+  .hp-bar {
+    position: relative;
+    flex: 1;
+    height: 12px;
+    overflow: hidden;
+    transform: skewX(var(--skew));
+    background: var(--ink-3);
+  }
+  /* Segment gaps every 10 %. */
+  .hp-bar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 2px), var(--ink-1) calc(10% - 2px) 10%);
+  }
+  .hp-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background-color: var(--hpc);
+    box-shadow: 0 0 14px var(--hpc);
+    transition:
+      width 0.6s var(--ease-out),
+      background-color 0.3s;
+  }
+  .hp.charging .hp-fill {
+    background-image: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, 0.6) 50%, transparent 65%);
+    background-size: 220% 100%;
+    animation: sheen 1.8s linear infinite;
+  }
+  .hp.bad:not(.charging) .hp-fill {
+    animation: low 1.1s steps(2, jump-none) infinite;
+  }
+  .hp-num {
+    min-width: 44px;
+    text-align: right;
+    color: var(--hpc);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 26px;
+    line-height: 1;
+  }
+  .hp-num small {
+    font-size: 15px;
+    margin-left: 1px;
+  }
+  .hp-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--hpc);
+    font-family: var(--font-mono);
+    font-stretch: 80%;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  @keyframes sheen {
+    from {
+      background-position: 120% 0;
+    }
+    to {
+      background-position: -120% 0;
+    }
+  }
+  @keyframes low {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  /* Stage: the live controller over a giant outlined player number. */
+  .stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    margin: 0 -22px;
+    padding: 14px 22px 8px;
+    overflow: hidden;
+    background:
+      radial-gradient(55% 75% at 50% 50%, color-mix(in srgb, var(--pc) 15%, transparent), transparent 72%),
+      repeating-linear-gradient(102deg, transparent 0 26px, rgba(242, 239, 230, 0.03) 26px 27px);
+    border-block: 1px solid var(--line);
+  }
+  .ghost-num {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 230px;
+    line-height: 0.8;
+    color: transparent;
+    -webkit-text-stroke: 2px color-mix(in srgb, var(--pc) 24%, transparent);
+    pointer-events: none;
+    user-select: none;
+  }
+  .stage :global(.mirror) {
+    position: relative;
+  }
+
+  .controls {
+    display: flex;
+    align-items: center;
     flex-wrap: wrap;
+    gap: 10px 12px;
   }
   .profile {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 10px;
   }
-  .tag {
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--dim);
+  .profile select {
+    min-width: 150px;
   }
-  .controls button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .actions {
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
   }
-  .controls .power:not(:disabled):hover {
-    color: var(--bad);
-    border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  .actions button {
+    padding: 8px 14px;
   }
+  .power:not(:disabled):hover {
+    color: var(--hot);
+  }
+
   footer {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
+    flex-wrap: wrap;
     font-size: 12.5px;
-    margin: 0 -22px;
-    padding: 12px 22px 0;
+    padding-top: 12px;
     border-top: 1px dashed var(--line-2);
   }
   .status {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
+    font-weight: 550;
   }
-  .led {
-    width: 7px;
-    height: 7px;
+  .status i {
+    width: 8px;
+    height: 8px;
+    transform: skewX(var(--skew));
     background: currentColor;
-    box-shadow: 0 0 8px currentColor;
+    box-shadow: 0 0 10px currentColor;
   }
   .status.ok {
     color: var(--ok);
   }
-  .status.ok .led {
+  .status.ok i {
     animation: beat 2.4s ease-in-out infinite;
   }
   .status.bad {
-    color: var(--bad);
+    color: var(--hot);
   }
   .status.off {
-    color: var(--muted);
+    color: var(--text-2);
   }
-  .status.off .led {
+  .status.off i {
+    background: var(--text-3);
     box-shadow: none;
-    background: var(--dim);
   }
   .latency {
     display: inline-flex;
     align-items: baseline;
-    gap: 6px;
+    gap: 7px;
   }
-  .num {
+  .latency b {
     color: var(--text);
     font-weight: 500;
+    font-size: 12.5px;
   }
-  .num.muted {
-    color: var(--muted);
-    font-weight: 400;
+  .dim {
+    color: var(--text-3);
+    font-size: 12px;
   }
   @keyframes beat {
     50% {
