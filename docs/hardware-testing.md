@@ -14,7 +14,8 @@ connection (USB / Bluetooth), and OS version.
 - [ ] The first-run assistant opens and shows the driver as installed.
 
 ## Updates
-- [ ] With a newer release published on GitHub, the "new version" banner appears a few seconds after start; "Install" downloads it, starts the installer and closes DualBridge; the new version starts afterwards
+- [ ] With a newer release published on GitHub, the "new version" banner appears a few seconds after start; "Install" downloads it, Windows asks for administrator permission, the installer only shows a progress bar, and the new version starts by itself afterwards
+- [ ] Answering "No" to that permission prompt keeps DualBridge open, with a message and the banner still there; "Install" works again
 - [ ] Settings > About > "Check now" says "up to date" on the latest version
 
 ## Connection
@@ -27,6 +28,10 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 - [ ] Unplug / turn off: the card disappears; plugging back gives the same slot.
 - [ ] Two or more controllers at once get slots 1, 2, 3... and different colors.
 - [ ] Swapping slots with the arrows works.
+- [ ] While one controller is in use, connecting another one (a Switch Pro
+      Controller especially, its setup takes a second or two) does not freeze
+      the first one's animated lightbar or the live view, and the window
+      stays responsive.
 
 - [ ] "Switch off" on a Bluetooth DS4 / DualSense turns it off and it leaves the app; "Switch all off" (page and tray menu) does every wireless one; the button is disabled on USB
 - [ ] Battery saver turns every lightbar off (and back on); "switch off after N minutes" switches an untouched Bluetooth controller off, not one in use
@@ -57,6 +62,10 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 - [ ] DualSense: the blue startup light is replaced by our color; player LEDs
       show the slot number; the mic LED toggles with the mute button.
 - [ ] Low-battery warning pulses red below the threshold.
+- [ ] A steady color (not animated) shows right after connecting over
+      Bluetooth, every time (the first output report is sent again if the
+      controller refuses it).
+- [ ] DualSense: a very short tap on the mute button still toggles the mic LED.
 
 ## DualSense extras
 

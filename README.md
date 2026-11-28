@@ -58,7 +58,7 @@ Layout:
 | `crates/dualbridge-core` | Controller protocols, lighting engine, mapping, profiles. No OS dependencies. |
 | `crates/dualbridge-hid` | Device discovery, hotplug, per-controller input/output threads, mock backend |
 | `crates/dualbridge-virtual` | Virtual Xbox controller (ViGEmBus), HidHide, mock backend |
-| `app/src-tauri` | Tauri 2 desktop app: engine thread, commands, tray, NSIS installer hooks |
+| `app/src-tauri` | Tauri 2 desktop app: engine threads (hotplug, lighting and UI snapshots), commands, tray, NSIS installer hooks |
 | `app/ui` | Svelte + TypeScript interface (French and English) |
 
 ## Contributing
