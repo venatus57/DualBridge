@@ -414,7 +414,8 @@
     display: grid;
     place-items: center;
     margin: 0 -22px;
-    padding: 14px 22px 8px;
+    /* Room below for the controller's shadow. */
+    padding: 12px 22px 22px;
     overflow: hidden;
     background:
       radial-gradient(55% 75% at 50% 50%, color-mix(in srgb, var(--pc) 15%, transparent), transparent 72%),

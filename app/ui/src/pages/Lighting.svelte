@@ -231,6 +231,7 @@
           light={previewColor}
           leds={previewLeds}
           width={300}
+          hud={false}
         />
         <div class="floor"></div>
       </div>

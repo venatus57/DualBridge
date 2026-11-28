@@ -282,7 +282,8 @@ const en = {
   "tray.quit": "Quit",
   "settings.version": "Version {v}",
   "settings.github": "Source code and bug reports",
-  "settings.license": "Free software under the GPL-3.0 license. Not affiliated with Sony, Microsoft or DS4Windows.",
+  "settings.license": "Free software under the GPL-3.0 license. Not affiliated with Sony, Nintendo, Microsoft or DS4Windows.",
+  "settings.photos": "Controller photos from Wikimedia Commons: DualSense by Chris Woodrich (CC BY-SA 4.0, modified), DualShock 4 and Pro Controller by Evan-Amos (public domain).",
   "settings.runWizard": "Run the setup assistant again",
 
   "welcome.step": "Step {n} / {total}",
@@ -599,7 +600,8 @@ const fr: Record<Key, string> = {
   "tray.quit": "Quitter",
   "settings.version": "Version {v}",
   "settings.github": "Code source et signalement de bugs",
-  "settings.license": "Logiciel libre sous licence GPL-3.0. Sans lien avec Sony, Microsoft ou DS4Windows.",
+  "settings.license": "Logiciel libre sous licence GPL-3.0. Sans lien avec Sony, Nintendo, Microsoft ou DS4Windows.",
+  "settings.photos": "Photos des manettes issues de Wikimedia Commons : DualSense par Chris Woodrich (CC BY-SA 4.0, modifiée), DualShock 4 et Pro Controller par Evan-Amos (domaine public).",
   "settings.runWizard": "Relancer l'assistant de configuration",
 
   "welcome.step": "Étape {n} / {total}",

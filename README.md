@@ -69,6 +69,8 @@ Issues and pull requests are welcome. Since the maintainers can't test every con
 
 [GPL-3.0](LICENSE)
 
+The controller photos shown in the app come from Wikimedia Commons and keep their own licenses: the DualSense by Chris Woodrich (CC BY-SA 4.0), the DualShock 4 and the Pro Controller by Evan-Amos (public domain). See [`app/ui/src/assets/controllers/CREDITS.md`](app/ui/src/assets/controllers/CREDITS.md).
+
 ---
 
 ## Français

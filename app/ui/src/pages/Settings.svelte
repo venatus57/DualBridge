@@ -139,6 +139,7 @@
           <span class="badge">{t("settings.version", { v: o?.version ?? "" })}</span>
         </div>
         <p class="muted small">{t("settings.license")}</p>
+        <p class="muted small">{t("settings.photos")}</p>
         <Toggle label={t("settings.checkUpdates")} checked={s.check_updates} onchange={(v) => change(api.setPreferences({ check_updates: v }))} />
         <div class="row wrap">
           <button onclick={() => api.openUrl(REPO)}><Icon name="link" size={14} /> {t("settings.github")}</button>

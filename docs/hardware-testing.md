@@ -39,7 +39,11 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 
 ## Input
 
-- [ ] The live view matches sticks, triggers, buttons, D-pad, touchpad fingers.
+- [ ] The live view shows a photo of the right model, and it matches sticks,
+      triggers, buttons, D-pad and touchpad fingers: each press lights the
+      button it belongs to, and a stick pushed up moves up.
+- [ ] On the photo, the light bar has the color of the real one (DualSense:
+      the strips beside the touchpad; DualShock 4: a glow behind the top edge).
 - [ ] Bluetooth reports are "full" (gyro moves, battery shows a real value).
 - [ ] Battery percentage and charging icon are plausible.
 - [ ] Windows "Set up USB game controllers" (`joy.cpl`) shows an Xbox 360

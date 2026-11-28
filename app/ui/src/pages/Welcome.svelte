@@ -76,7 +76,7 @@
     {#key step}
       <div class="body">
         {#if step === 0}
-          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={280} />
+          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={280} hud={false} />
           <h1>{t("welcome.step1.title")}</h1>
           <p class="muted">{t("welcome.step1.text")}</p>
         {:else if step === 1}
@@ -124,7 +124,7 @@
           {/if}
         {:else if step === 3}
           <h1>{t("welcome.step4.title")}</h1>
-          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} />
+          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} hud={false} />
           <p class="muted">{t("welcome.step4.text")}</p>
           <div class="choices">
             <button class="choice" class:active={slotColors} aria-pressed={slotColors} onclick={() => (slotColors = true)}>
@@ -135,7 +135,7 @@
             </div>
           </div>
         {:else}
-          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} />
+          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} hud={false} />
           <h1>{t("welcome.step5.title")}</h1>
           <p class="muted">{t("welcome.step5.text")}</p>
         {/if}
