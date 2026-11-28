@@ -94,8 +94,8 @@ impl<B: HidBackend> ControllerManager<B> {
 
         // Drop controllers whose threads ended or that are no longer listed.
         let mut removed = false;
-        for i in 0..MAX_SLOTS {
-            let gone = match &self.slots[i] {
+        for (i, entry) in self.slots.iter_mut().enumerate() {
+            let gone = match entry {
                 Some(s) => {
                     let shared = s.handle.shared();
                     !shared.is_connected() || !devices.iter().any(|d| d.path == shared.info.path)
@@ -103,7 +103,7 @@ impl<B: HidBackend> ControllerManager<B> {
                 None => false,
             };
             if gone {
-                let slot = self.slots[i].take().unwrap();
+                let slot = entry.take().unwrap();
                 let info = slot.handle.shared().info.clone();
                 slot.handle.stop();
                 removed = true;
