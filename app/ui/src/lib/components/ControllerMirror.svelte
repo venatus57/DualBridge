@@ -98,7 +98,11 @@
   const proLit = $derived(Math.min(4, [0, 1, 2, 3, 4].filter((i) => leds & (1 << i)).length));
 </script>
 
-<svg class="mirror" viewBox="0 0 400 250" {width} aria-hidden="true" style="--pc:{color};--pc-ink:{ink};--glow:{glow}">
+<div class="mirror" aria-hidden="true" style="width:{width}px;--pc:{color};--pc-ink:{ink};--glow:{glow}">
+  <!-- The soft shadow under the controller is a still layer of its own. As a
+       filter on the live drawing, it was blurred again for every stick move. -->
+  <svg class="shadow" viewBox="0 0 400 250"><path d={BODY} /></svg>
+  <svg class="pad" viewBox="0 0 400 250">
   <defs>
     <linearGradient id="{uid}-body" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1e1e25" />
@@ -198,15 +202,37 @@
       <circle class="ring" cx={st.s.x + off(st.x)} cy={st.s.y + off(st.y)} r="7.5" />
     </g>
   {/each}
-</svg>
+  </svg>
+</div>
 
 <style>
   .mirror {
+    position: relative;
     display: block;
-    height: auto;
     max-width: 100%;
+  }
+  .shadow,
+  .pad {
+    display: block;
+    width: 100%;
+    height: auto;
     overflow: visible;
-    filter: drop-shadow(0 18px 22px rgba(0, 0, 0, 0.55));
+  }
+  .shadow {
+    position: absolute;
+    inset: 0;
+    transform: translateY(18px);
+    filter: blur(11px);
+    opacity: 0.55;
+    /* Its own layer: drawn once, then only composited. */
+    will-change: transform;
+    pointer-events: none;
+  }
+  .shadow path {
+    fill: #000;
+  }
+  .pad {
+    position: relative;
   }
   .body {
     stroke: rgba(242, 239, 230, 0.5);

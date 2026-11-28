@@ -20,8 +20,12 @@
 
   let nameDraft = $state("");
   let gameDraft = $state("");
+  // Deleting takes two clicks: the first one arms the button for a moment.
+  let deleteArmed = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     nameDraft = profile.name;
+    deleteArmed = false;
   });
 
   function save() {
@@ -48,7 +52,13 @@
 
   async function remove() {
     if (isDefault) return;
-    if (!confirm(t("profiles.deleteConfirm", { name: profile.name }))) return;
+    clearTimeout(deleteTimer);
+    if (!deleteArmed) {
+      deleteArmed = true;
+      deleteTimer = setTimeout(() => (deleteArmed = false), 3500);
+      return;
+    }
+    deleteArmed = false;
     await flushProfile();
     await change(api.deleteProfile(profile.name));
   }
@@ -60,7 +70,7 @@
       return;
     }
     if (app.settings.profiles.some((p) => p.name === name)) {
-      toast(t("common.error", { msg: `"${name}"` }), true);
+      toast(t("profiles.nameTaken", { name }), true);
       nameDraft = profile.name;
       return;
     }
@@ -168,7 +178,10 @@
       <div class="divider"></div>
       <button class="ghost" onclick={() => create()}><Icon name="plus" size={14} /> {t("profiles.new")}</button>
       <button class="ghost" onclick={() => create(profile)}><Icon name="copy" size={14} /> {t("profiles.duplicate")}</button>
-      <button class="ghost danger" disabled={isDefault} onclick={remove}><Icon name="trash" size={14} /> {t("profiles.delete")}</button>
+      <button class="ghost danger" class:armed={deleteArmed} disabled={isDefault} onclick={remove}>
+        <Icon name="trash" size={14} />
+        {deleteArmed ? t("profiles.deleteSure") : t("profiles.delete")}
+      </button>
     </aside>
 
     <div class="stack editor">
@@ -288,7 +301,7 @@
   /* Profile list: stacked plates, the edited one lit in volt. */
   .list {
     position: sticky;
-    top: 16px;
+    top: calc(var(--sticky-top, 0px) + 16px);
     display: flex;
     flex-direction: column;
     gap: 5px;
@@ -303,6 +316,12 @@
   }
   .list > .danger:not(:disabled):hover {
     color: var(--hot);
+  }
+  .list > .danger.armed,
+  .list > .danger.armed:hover {
+    --b-bg: var(--hot);
+    --b-bg-hover: var(--hot);
+    color: #fff;
   }
   .item {
     --b-bg: var(--ink-1);
@@ -478,6 +497,16 @@
     background: var(--warn);
   }
   @media (max-width: 960px) {
+    .layout {
+      grid-template-columns: 190px 1fr;
+      gap: 16px;
+    }
+    /* Room for the name. */
+    .idx {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
     .layout {
       grid-template-columns: 1fr;
     }

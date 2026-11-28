@@ -32,7 +32,27 @@
     await change(api.setPreferences({ first_run_done: true }));
     app.wizard = false;
   }
+
+  // On the driver step, look again every two seconds while something is
+  // missing: the line turns green by itself once its installer is done.
+  $effect(() => {
+    if (step !== 1 || o?.platform !== "windows") return;
+    if (o.virtual_status === "ready" && o.hidhide_installed) return;
+    const id = setInterval(() => refreshOverview().catch(() => {}), 2000);
+    return () => clearInterval(id);
+  });
+
+  // Enter moves on (except from a button or a field, which use it already).
+  function keys(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (e.key !== "Enter" || tag === "BUTTON" || tag === "INPUT" || tag === "SELECT") return;
+    e.preventDefault();
+    if (step < STEPS - 1) step++;
+    else finish();
+  }
 </script>
+
+<svelte:window onkeydown={keys} />
 
 <div class="overlay">
   <div class="backdrop" aria-hidden="true">

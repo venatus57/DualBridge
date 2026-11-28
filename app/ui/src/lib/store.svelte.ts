@@ -1,6 +1,6 @@
 import { api } from "./api";
 import { defaultSettings } from "./defaults";
-import { setLanguage, t } from "./i18n.svelte";
+import { locale, setLanguage, t } from "./i18n.svelte";
 import type { ControllerView, LightingConfig, Overview, Profile, Settings, UpdateInfo } from "./types";
 
 export type Page = "controllers" | "lighting" | "profiles" | "settings";
@@ -23,6 +23,8 @@ export const app = $state({
   update: null as UpdateInfo | null,
   /** Download progress (0-100) while installing an update, else null. */
   updateProgress: null as number | null,
+  /** The installer could not be started: offer the download page instead. */
+  updateFailed: false,
 });
 
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -31,6 +33,7 @@ const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 export async function checkForUpdate(manual = false) {
   try {
     const u = await api.checkUpdate();
+    if (u?.version !== app.update?.version) app.updateFailed = false;
     app.update = u;
     if (manual && !u) toast(t("update.upToDate"));
   } catch (e) {
@@ -45,22 +48,89 @@ export async function installUpdate() {
     await api.installUpdate(app.update);
   } catch (e) {
     app.updateProgress = null;
+    // "No" to the Windows permission prompt: nothing is wrong, just ask again.
+    if (String(e) === "declined") {
+      toast(t("update.declined"), true);
+      return;
+    }
+    // The download page always works: the banner offers it from now on.
+    app.updateFailed = true;
     toast(t("update.failed", { msg: String(e) }), true);
   }
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** Shows a short message; errors stay longer. A click dismisses it. */
 export function toast(text: string, error = false) {
   app.toast = { text, error };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (app.toast = null), error ? 5000 : 1500);
+  toastTimer = setTimeout(() => (app.toast = null), error ? 6000 : 1800);
 }
+
+export function dismissToast() {
+  clearTimeout(toastTimer);
+  app.toast = null;
+}
+
+let trayLanguage = "";
 
 function useSettings(s: Settings) {
   app.settings = s;
   setLanguage(s.language);
   if (!s.profiles.some((p) => p.name === app.editing)) app.editing = s.profiles[0].name;
+  // The tray menu is translated from here: the backend has no dictionary.
+  if (trayLanguage !== locale.lang) {
+    trayLanguage = locale.lang;
+    api.setTrayLabels({ show: t("tray.show"), powerOff: t("tray.powerOff"), quit: t("tray.quit") }).catch(() => {});
+  }
+}
+
+type Json = Record<string, unknown>;
+
+/**
+ * Copies `src` into the reactive object `dst`, assigning only what differs.
+ * Live snapshots arrive 60 times a second and mostly repeat the previous
+ * one: this way only the values that really changed update the page.
+ */
+function patch(dst: Json, src: Json) {
+  for (const key in src) {
+    const from = src[key];
+    const to = dst[key];
+    if (from === null || typeof from !== "object") {
+      if (to !== from) dst[key] = from;
+    } else if (to === null || typeof to !== "object" || Array.isArray(to) !== Array.isArray(from)) {
+      dst[key] = from;
+    } else if (Array.isArray(from)) {
+      const list = to as unknown[];
+      if (list.length !== from.length) {
+        dst[key] = from;
+        continue;
+      }
+      for (let i = 0; i < from.length; i++) {
+        const item = from[i];
+        if (item !== null && typeof item === "object" && list[i] !== null && typeof list[i] === "object") {
+          patch(list[i] as Json, item as Json);
+        } else if (list[i] !== item) {
+          list[i] = item;
+        }
+      }
+    } else {
+      patch(to as Json, from as Json);
+    }
+  }
+}
+
+/** Applies a live snapshot of the controllers. */
+export function useControllers(list: ControllerView[]) {
+  const current = app.controllers;
+  const same = current.length === list.length && current.every((c, i) => c.identity === list[i].identity);
+  if (!same) {
+    // Someone joined, left or changed place.
+    app.controllers = list;
+    return;
+  }
+  for (let i = 0; i < list.length; i++) patch(current[i] as unknown as Json, list[i] as unknown as Json);
 }
 
 /** Runs a settings-changing call, updating the UI or showing the error. */
@@ -78,15 +148,31 @@ export async function change(call: Promise<Settings>, quiet = true): Promise<boo
 export async function refreshOverview() {
   const o = await api.getOverview();
   app.overview = o;
-  app.controllers = o.controllers;
+  useControllers(o.controllers);
   useSettings(o.settings);
+}
+
+/**
+ * Tells the backend when the page can be seen. Hidden (minimized, in the
+ * tray, covered by a game), it gets no live updates at all, so DualBridge
+ * costs nothing while playing; coming back, it catches up at once.
+ */
+function watchVisibility() {
+  const report = () => {
+    const visible = !document.hidden;
+    api.setUiVisible(visible).catch(() => {});
+    if (visible) refreshOverview().catch(() => {});
+  };
+  document.addEventListener("visibilitychange", report);
+  api.setUiVisible(!document.hidden).catch(() => {});
 }
 
 export async function init() {
   await refreshOverview();
   app.editing = app.settings.profiles[0].name;
   app.wizard = !app.settings.first_run_done;
-  await api.onControllers((list) => (app.controllers = list));
+  await api.onControllers(useControllers);
+  watchVisibility();
   await api.onUpdateProgress((p) => (app.updateProgress = p));
   const autoCheck = () => {
     if (app.settings.check_updates) checkForUpdate();

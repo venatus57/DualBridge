@@ -43,6 +43,10 @@ export interface Api {
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
   openUrl(url: string): Promise<void>;
+  /** Live updates are only sent while the page can be seen. */
+  setUiVisible(visible: boolean): Promise<void>;
+  /** Translates the tray menu. */
+  setTrayLabels(labels: { show: string; powerOff: string; quit: string }): Promise<void>;
 }
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -81,6 +85,8 @@ const tauriApi: Api = {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);
   },
+  setUiVisible: (visible) => invoke("set_ui_visible", { visible }),
+  setTrayLabels: (labels) => invoke("set_tray_labels", labels),
 };
 
 // ---------------------------------------------------------------------------
@@ -215,7 +221,10 @@ function createDemoApi(): Api {
       return () => {};
     },
     async onControllers(cb) {
-      const id = setInterval(() => cb(controllers()), 33);
+      // 60 times a second while visible, like the real backend.
+      const id = setInterval(() => {
+        if (!document.hidden) cb(controllers());
+      }, 16);
       return () => clearInterval(id);
     },
     async saveProfile(profile, previousName) {
@@ -309,6 +318,8 @@ function createDemoApi(): Api {
     async openUrl(url) {
       window.open(url, "_blank");
     },
+    async setUiVisible() {},
+    async setTrayLabels() {},
   };
 }
 

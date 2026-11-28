@@ -14,15 +14,28 @@
     /** Display type, for page-level tabs. */
     big?: boolean;
   } = $props();
+
+  // Like a radio group: Tab reaches the chosen plate, the arrows move it.
+  function keys(e: KeyboardEvent, i: number) {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (i + step + options.length) % options.length;
+    onchange(options[next].value);
+    const plates = (e.currentTarget as HTMLElement).parentElement?.children;
+    (plates?.[next] as HTMLElement | undefined)?.focus();
+  }
 </script>
 
 <div class="seg" class:big role="radiogroup" aria-label={label}>
-  {#each options as o (o.value)}
+  {#each options as o, i (o.value)}
     <button
       type="button"
       role="radio"
       aria-checked={o.value === value}
+      tabindex={o.value === value ? 0 : -1}
       class:active={o.value === value}
+      onkeydown={(e) => keys(e, i)}
       onclick={() => onchange(o.value)}>{o.label}</button
     >
   {/each}

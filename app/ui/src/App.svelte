@@ -3,7 +3,7 @@
   import { api } from "./lib/api";
   import { locale, t, type Key } from "./lib/i18n.svelte";
   import { playerColor, playerStyle } from "./lib/player";
-  import { app, init, installUpdate, type Page } from "./lib/store.svelte";
+  import { app, dismissToast, init, installUpdate, type Page } from "./lib/store.svelte";
   import Controllers from "./pages/Controllers.svelte";
   import Lighting from "./pages/Lighting.svelte";
   import Profiles from "./pages/Profiles.svelte";
@@ -60,7 +60,25 @@
     app.page = "controllers";
     app.spotlight = identity;
   }
+
+  // Ctrl+1 to Ctrl+4 switch pages.
+  function shortcuts(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || app.wizard) return;
+    const page = NAV[Number(e.key) - 1];
+    if (page) {
+      e.preventDefault();
+      app.page = page;
+    }
+  }
+
+  const updateText = $derived(app.overview?.platform === "macos" ? t("update.text.macos") : t("update.text"));
+
+  // Sticky panels (profile list, lighting preview) stop below the banners.
+  let bannersHeight = $state(0);
+  const hasBanners = $derived(!!app.update || !!app.overview?.conflicts?.length);
 </script>
+
+<svelte:window onkeydown={shortcuts} />
 
 <div class="shell" style="--ambient:{ambient}">
   <div class="backdrop" aria-hidden="true">
@@ -87,6 +105,7 @@
           data-page={p}
           class:active={app.page === p}
           aria-current={app.page === p ? "page" : undefined}
+          title="Ctrl+{i + 1}"
           onclick={() => (app.page = p)}
         >
           <span class="tab-i">0{i + 1}</span>
@@ -109,9 +128,9 @@
     </div>
   </header>
 
-  <main bind:this={mainEl}>
-    {#if app.update || app.overview?.conflicts?.length}
-      <div class="banners">
+  <main bind:this={mainEl} style="--sticky-top:{hasBanners ? bannersHeight : 0}px">
+    {#if hasBanners}
+      <div class="banners" bind:clientHeight={bannersHeight}>
         {#if app.update}
           <div class="banner update" role="status">
             <span class="banner-tag">v{app.update.version}</span>
@@ -121,14 +140,14 @@
                 <span>{t("update.downloading", { p: app.updateProgress })}</span>
                 <div class="bar"><div style="width:{app.updateProgress}%"></div></div>
               {:else}
-                <span>{t("update.text")}</span>
+                <span>{updateText}</span>
               {/if}
             </div>
             {#if app.updateProgress === null}
               <div class="banner-actions">
                 <button class="ghost" onclick={() => api.openUrl(app.update!.page)}>{t("update.notes")}</button>
                 <button class="ghost" onclick={() => (app.update = null)}>{t("update.later")}</button>
-                {#if app.update.asset}
+                {#if app.update.asset && !app.updateFailed}
                   <button class="primary" onclick={installUpdate}>{t("update.install")}</button>
                 {:else}
                   <button class="primary" onclick={() => api.openUrl(app.update!.page)}>{t("update.noInstaller")}</button>
@@ -205,7 +224,10 @@
   {/if}
 
   {#if app.toast}
-    <div class="toast" class:error={app.toast.error} role="status">{app.toast.text}</div>
+    <div class="toast" class:error={app.toast.error} role="status">
+      <span>{app.toast.text}</span>
+      <button class="ghost icon close" aria-label="OK" onclick={dismissToast}>✕</button>
+    </div>
   {/if}
   <div class="grain" aria-hidden="true"></div>
 </div>
@@ -744,12 +766,26 @@
     bottom: 96px;
     z-index: 100;
     isolation: isolate;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     max-width: min(640px, 80vw);
-    padding: 11px 24px;
+    padding: 9px 12px 9px 24px;
     color: var(--ink-0);
     font-weight: 700;
     transform: translateX(-50%);
     animation: toast 0.35s var(--ease-punch);
+  }
+  .toast .close {
+    --b-bg-hover: rgba(0, 0, 0, 0.14);
+    flex: none;
+    padding: 9px 8px;
+    color: inherit;
+    font-size: 11px;
+    opacity: 0.6;
+  }
+  .toast .close:hover {
+    opacity: 1;
   }
   .toast::before {
     content: "";

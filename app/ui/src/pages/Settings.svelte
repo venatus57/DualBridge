@@ -24,6 +24,15 @@
     }
   }
 
+  // While a driver is missing, look again every few seconds: its line turns
+  // green by itself once the installer is done.
+  $effect(() => {
+    if (o?.platform !== "windows") return;
+    if (o.virtual_status === "ready" && o.hidhide_installed) return;
+    const id = setInterval(() => refreshOverview().catch(() => {}), 3000);
+    return () => clearInterval(id);
+  });
+
   const REPO = "https://github.com/venatus57/DualBridge";
 </script>
 
