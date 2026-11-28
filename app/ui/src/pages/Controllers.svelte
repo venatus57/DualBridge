@@ -38,11 +38,12 @@
   {#if app.controllers.length === 0}
     <div class="card empty">
       <div class="scan" aria-hidden="true">
-        <span class="ring"></span>
-        <span class="ring r2"></span>
-        <span class="ring r3"></span>
+        <span class="halo"></span>
+        <span class="ping"></span>
+        <span class="ping p2"></span>
+        <span class="floor"></span>
         <div class="float">
-          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={270} />
+          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={290} />
         </div>
       </div>
       <div class="steps">
@@ -90,25 +91,41 @@
   .scan {
     position: relative;
     flex: none;
-    width: 300px;
-    height: 250px;
+    width: 320px;
+    height: 260px;
     display: grid;
     place-items: center;
   }
-  /* Slanted radar plates expanding outwards. */
-  .ring {
+  /* A soft volt halo with slow pings, and a floor shadow under the floating controller. */
+  .halo {
     position: absolute;
-    inset: 22% 10%;
-    border: 1.5px solid var(--volt);
+    inset: 4% -6%;
+    background: radial-gradient(closest-side, rgba(217, 255, 61, 0.14), transparent 75%);
+    animation: breathe 4s ease-in-out infinite;
+  }
+  .ping {
+    position: absolute;
+    left: 50%;
+    top: 46%;
+    width: 240px;
+    height: 240px;
+    margin: -120px 0 0 -120px;
+    border-radius: 50%;
+    border: 1px solid rgba(217, 255, 61, 0.4);
     opacity: 0;
-    transform: skewX(var(--skew)) scale(0.55);
-    animation: ping 3.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+    animation: ping 4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
   }
-  .r2 {
-    animation-delay: 1.2s;
+  .p2 {
+    animation-delay: 2s;
   }
-  .r3 {
-    animation-delay: 2.4s;
+  .floor {
+    position: absolute;
+    left: 20%;
+    right: 20%;
+    bottom: 6%;
+    height: 26px;
+    background: radial-gradient(closest-side, rgba(0, 0, 0, 0.7), transparent);
+    animation: floor 4s ease-in-out infinite;
   }
   .float {
     position: relative;
@@ -166,12 +183,23 @@
   }
   @keyframes ping {
     0% {
-      transform: skewX(var(--skew)) scale(0.55);
-      opacity: 0.8;
+      transform: scale(0.5);
+      opacity: 0.7;
     }
     100% {
-      transform: skewX(var(--skew)) scale(1.5);
+      transform: scale(1.35);
       opacity: 0;
+    }
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.55;
+    }
+  }
+  @keyframes floor {
+    50% {
+      transform: scaleX(0.82);
+      opacity: 0.6;
     }
   }
   @keyframes float {
