@@ -98,23 +98,24 @@
 <style>
   svg {
     display: block;
+    overflow: visible;
   }
   .base {
-    fill: var(--bg-2);
-    stroke: var(--line);
+    fill: var(--ink-2);
+    stroke: var(--line-2);
   }
   .outer {
     fill: none;
-    stroke: var(--accent);
+    stroke: var(--volt);
     stroke-dasharray: 3 3;
     opacity: 0.7;
   }
   .dead {
-    fill: rgba(255, 79, 98, 0.16);
-    stroke: var(--bad);
+    fill: rgba(255, 61, 87, 0.14);
+    stroke: var(--hot);
   }
   .sector {
-    stroke: var(--accent);
+    stroke: var(--volt);
     stroke-dasharray: 3 3;
     opacity: 0.6;
   }
@@ -123,11 +124,11 @@
   }
   .raw {
     fill: none;
-    stroke: #d6dceb;
+    stroke: var(--paper);
     stroke-width: 2;
   }
   .mapped {
-    fill: var(--accent);
-    filter: drop-shadow(0 0 4px var(--accent));
+    fill: var(--volt);
+    filter: drop-shadow(0 0 5px var(--volt));
   }
 </style>

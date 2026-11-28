@@ -30,7 +30,7 @@
 </script>
 
 <div class="stack">
-  <h3>{title}</h3>
+  <h3 class="section-title">{title}</h3>
   <Segmented options={modes} value={effect.mode === "raw" ? "off" : effect.mode} onchange={setMode} />
   {#if effect.mode === "feedback"}
     {@const e = effect}

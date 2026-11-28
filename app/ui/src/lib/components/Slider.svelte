@@ -28,7 +28,7 @@
 
 <div class="slider">
   <div class="top">
-    <span class="label">{label}</span>
+    <span class="name">{label}</span>
     <span class="value">{format(value)}</span>
   </div>
   <input
@@ -42,7 +42,7 @@
     aria-label={label}
   />
   {#if left || right}
-    <div class="ends small muted"><span>{left}</span><span>{right}</span></div>
+    <div class="ends"><span>{left}</span><span>{right}</span></div>
   {/if}
   {#if hint}<p class="hint">{hint}</p>{/if}
 </div>
@@ -51,57 +51,92 @@
   .slider {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
   .top {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 12px;
+  }
+  .name {
+    font-weight: 550;
   }
   .value {
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-stretch: 85%;
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
-    color: var(--accent);
+    color: var(--volt);
+    white-space: nowrap;
   }
   .ends {
     display: flex;
     justify-content: space-between;
     margin-top: -2px;
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-stretch: 80%;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-3);
   }
   input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
-    height: 4px;
-    margin: 6px 0;
-    background:
-      linear-gradient(90deg, var(--accent) var(--pct), transparent var(--pct)),
-      repeating-linear-gradient(90deg, var(--line-2) 0 2px, transparent 2px 10%),
-      var(--panel-2);
-    outline: none;
+    height: 24px;
+    margin: 0;
+    background: transparent;
     cursor: pointer;
   }
+  /* Track: volt fill over a dark rail with tick marks every 10 %. */
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    background:
+      linear-gradient(90deg, var(--volt) var(--pct), transparent var(--pct)),
+      repeating-linear-gradient(90deg, rgba(242, 239, 230, 0.16) 0 1px, transparent 1px 10%),
+      var(--ink-3);
+  }
+  /* Thumb: a slanted block. */
   input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
-    transform: rotate(45deg);
-    background: var(--text);
-    border: 2px solid var(--accent);
-    box-shadow: 0 0 10px -1px var(--accent);
+    width: 12px;
+    height: 22px;
+    margin-top: -8px;
+    border: 0;
+    background: var(--paper);
+    transform: skewX(var(--skew));
+    box-shadow:
+      0 0 0 2px var(--ink-0),
+      0 0 16px -2px var(--volt);
+    transition: background 0.12s;
+  }
+  input[type="range"]:hover::-webkit-slider-thumb {
+    background: var(--volt);
+  }
+  input[type="range"]:focus-visible {
+    outline: none;
   }
   input[type="range"]:focus-visible::-webkit-slider-thumb {
-    outline: 1px solid var(--accent);
-    outline-offset: 3px;
+    box-shadow:
+      0 0 0 2px var(--ink-0),
+      0 0 0 4px var(--volt);
+  }
+  input[type="range"]::-moz-range-track {
+    height: 6px;
+    background: var(--ink-3);
+  }
+  input[type="range"]::-moz-range-progress {
+    height: 6px;
+    background: var(--volt);
   }
   input[type="range"]::-moz-range-thumb {
     width: 12px;
-    height: 12px;
-    transform: rotate(45deg);
+    height: 22px;
+    border: 0;
     border-radius: 0;
-    background: var(--text);
-    border: 2px solid var(--accent);
+    background: var(--paper);
+    transform: skewX(var(--skew));
   }
 </style>

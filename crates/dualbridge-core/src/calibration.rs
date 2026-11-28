@@ -222,8 +222,8 @@ mod tests {
             ],
         );
         let cal = Calibration::from_feature_report(Model::DualShock4, Transport::Usb, &r).unwrap();
-        for axis in 0..3 {
-            assert!((cal.gyro[axis].scale - 0.5).abs() < 1e-6);
+        for g in &cal.gyro {
+            assert!((g.scale - 0.5).abs() < 1e-6);
         }
         assert_eq!(cal.gyro[1].bias, 20.0);
         let m = Motion {

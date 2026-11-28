@@ -1,52 +1,57 @@
 /*
- * DualBridge visual language: a dark console panel lit by the controllers'
- * lightbars. Beveled corners, a display face for titles, a mono face for
- * numbers, and the four face-button colors as the palette.
+ * DualBridge "Versus": a platform-fighter lobby. Every controller is a player
+ * (P1, P2...) shown in its lightbar color. Ink black, paper white and a volt
+ * accent; slanted plates; condensed italic display type; a mono for numbers.
+ *
+ * Slanted shapes are drawn by a skewed ::before behind the content, so the
+ * text stays upright and borders, focus rings and hit areas keep working.
  */
 
 :root {
-  --bg: #07080b;
-  --bg-2: #0c0e12;
-  --panel: #101318;
-  --panel-2: #171b22;
-  --panel-3: #1e232c;
-  --line: #222731;
-  --line-2: #313846;
-  --text: #eceef3;
-  --muted: #7c8496;
-  --dim: #4b5263;
+  --ink-0: #09090b;
+  --ink-1: #0f0f13;
+  --ink-2: #16161b;
+  --ink-3: #1f1f26;
+  --ink-4: #2c2c35;
+  --line: rgba(242, 239, 230, 0.08);
+  --line-2: rgba(242, 239, 230, 0.16);
+  --line-3: rgba(242, 239, 230, 0.32);
+  --paper: #f2efe6;
+  --paper-2: #d8d4c8;
+  --text: #f2efe6;
+  --text-2: #a4a2aa;
+  --text-3: #6a6873;
 
-  /* Face buttons. */
-  --tri: #3ef0c4;
-  --cir: #ff4f62;
-  --crs: #5c8dff;
-  --sqr: #ff6ad5;
+  --volt: #d9ff3d;
+  --volt-2: #ebff8c;
+  --volt-ink: #0e1200;
+  --volt-soft: rgba(217, 255, 61, 0.12);
+  --hot: #ff3d57;
+  --ok: #3ee58a;
+  --warn: #ffb224;
 
-  --accent: var(--tri);
-  --accent-ink: #03140f;
-  --accent-soft: rgba(62, 240, 196, 0.12);
-  /* Follows the first controller's lightbar (set by App.svelte). */
-  --ambient: #3ef0c4;
+  /* The player color of the element in context (set inline per player). */
+  --pc: var(--volt);
+  --pc-ink: var(--volt-ink);
 
-  --ok: #3ee89a;
-  --warn: #ffc23d;
-  --bad: var(--cir);
+  --skew: -12deg;
+  --shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-punch: cubic-bezier(0.25, 1.5, 0.4, 1);
 
-  --cut: 10px;
-  --cut-sm: 6px;
-  --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-
-  --font-display: "Chakra Petch", "Segoe UI", sans-serif;
-  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
+  --font-display: "Archivo Variable", "Arial Narrow", sans-serif;
+  --font-body: "Archivo Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Martian Mono Variable", ui-monospace, "Cascadia Mono", monospace;
 
   color-scheme: dark;
   font-family: var(--font-body);
+  font-stretch: 96%;
   font-size: 14px;
   line-height: 1.45;
   color: var(--text);
-  background: var(--bg);
+  background: var(--ink-0);
   -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
 }
 
 * {
@@ -59,38 +64,42 @@ body {
   height: 100%;
   overflow: hidden;
   user-select: none;
+  background: var(--ink-0);
 }
 
 #app {
   height: 100%;
 }
 
+/* Type ---------------------------------------------------------------- */
+
 h1,
 h2,
-h3 {
+h3,
+.display {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 600;
+  font-style: italic;
+  font-weight: 850;
+  font-stretch: 68%;
+  text-transform: uppercase;
+  line-height: 0.95;
   letter-spacing: 0.01em;
 }
 
 h1 {
-  font-size: 34px;
-  line-height: 1.05;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-size: 64px;
+  font-weight: 900;
+  font-stretch: 62%;
+  line-height: 0.84;
 }
 
 h2 {
-  font-size: 15px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 22px;
 }
 
 h3 {
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 16px;
 }
 
 p {
@@ -98,7 +107,7 @@ p {
 }
 
 .muted {
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .small {
@@ -108,41 +117,70 @@ p {
 .mono,
 .num {
   font-family: var(--font-mono);
+  font-stretch: 85%;
   font-variant-numeric: tabular-nums;
 }
 
-/* Beveled corners where supported (Chromium / WebView2), rounded elsewhere. */
-.bevel,
-.bevel::after,
-button,
-input[type="text"],
-select,
-.card,
-.badge {
-  corner-shape: bevel;
+/* Small uppercase mono label. */
+.tag {
+  font-family: var(--font-mono);
+  font-stretch: 80%;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-3);
 }
 
+.label,
+.field > label {
+  font-weight: 600;
+}
+
+.hint {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+/* Buttons ------------------------------------------------------------- */
+
 button {
+  --b-bg: var(--ink-3);
+  --b-bg-hover: var(--ink-4);
+  --b-line: transparent;
+  position: relative;
+  isolation: isolate;
   font: inherit;
-  font-weight: 500;
+  font-weight: 650;
+  font-stretch: 88%;
   font-size: 13px;
-  color: inherit;
+  color: var(--text);
   cursor: pointer;
-  border: 1px solid var(--line-2);
-  background: var(--panel-2);
-  border-radius: var(--cut-sm);
-  padding: 7px 14px;
+  border: 0;
+  background: none;
+  padding: 9px 18px;
+  transition:
+    color 0.15s,
+    transform 0.08s;
+}
+
+button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(var(--skew));
+  background: var(--b-bg);
+  border: 1px solid var(--b-line);
   transition:
     background 0.15s,
     border-color 0.15s,
-    color 0.15s,
-    box-shadow 0.2s,
-    transform 0.06s;
+    box-shadow 0.2s;
 }
 
-button:hover {
-  background: var(--panel-3);
-  border-color: #454d5e;
+button:hover::before {
+  background: var(--b-bg-hover);
 }
 
 button:active {
@@ -150,98 +188,184 @@ button:active {
 }
 
 button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+}
+
+button:focus-visible::before {
+  box-shadow:
+    0 0 0 2px var(--ink-0),
+    0 0 0 4px var(--volt);
 }
 
 button:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: default;
 }
 
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
+button:disabled:active {
+  transform: none;
 }
 
-button.primary:hover {
-  background: #6ff5d4;
-  box-shadow: 0 0 22px -4px var(--accent);
+button.primary {
+  --b-bg: var(--volt);
+  --b-bg-hover: var(--volt-2);
+  color: var(--volt-ink);
+  font-weight: 800;
+}
+
+button.primary:hover::before {
+  box-shadow: 0 0 26px -6px var(--volt);
 }
 
 button.ghost {
-  background: transparent;
-  border-color: transparent;
-}
-
-button.ghost:hover {
-  background: var(--panel-2);
-  border-color: var(--line);
+  --b-bg: transparent;
+  --b-bg-hover: var(--ink-3);
 }
 
 button.danger {
-  color: var(--bad);
+  color: var(--hot);
 }
 
 button.icon {
-  padding: 6px;
+  padding: 7px 10px;
   line-height: 0;
 }
+
+/* Icon + text inside a button. */
+button:has(> svg) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Fields -------------------------------------------------------------- */
 
 input[type="text"],
 select {
   font: inherit;
   color: var(--text);
-  background: var(--bg-2);
-  border: 1px solid var(--line-2);
-  border-radius: var(--cut-sm);
-  padding: 7px 10px;
+  background-color: var(--ink-2);
+  border: 0;
+  border-bottom: 2px solid var(--line-2);
+  border-radius: 0;
+  padding: 8px 12px;
   outline: none;
   user-select: text;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+
+input[type="text"]:hover,
+select:hover {
+  background-color: var(--ink-3);
 }
 
 input[type="text"]:focus,
 select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-bottom-color: var(--volt);
+}
+
+input[type="text"]::placeholder {
+  color: var(--text-3);
 }
 
 select {
+  appearance: none;
   cursor: pointer;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%23d9ff3d' stroke-width='2'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
 }
 
 option {
-  background: var(--panel);
+  background: var(--ink-1);
+  color: var(--text);
 }
+
+/* Surfaces ------------------------------------------------------------ */
 
 .card {
   position: relative;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 40%), var(--panel);
+  background:
+    linear-gradient(180deg, rgba(242, 239, 230, 0.025), transparent 140px),
+    var(--ink-1);
   border: 1px solid var(--line);
-  border-radius: var(--cut);
-  padding: 20px;
+  padding: 20px 22px;
 }
 
-/* A section title with a lit tick in front. */
+/* Section title: a slanted volt tick in front. */
 .card > h2:first-child,
 .card > .row:first-child > h2,
 .section-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .card > h2:first-child::before,
 .card > .row:first-child > h2::before,
 .section-title::before {
   content: "";
-  width: 3px;
-  height: 14px;
-  background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
+  flex: none;
+  width: 5px;
+  height: 0.85em;
+  background: var(--volt);
+  transform: skewX(var(--skew));
 }
+
+.badge {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-family: var(--font-mono);
+  font-stretch: 80%;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.badge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(var(--skew));
+  background: var(--ink-3);
+}
+
+.badge.ok {
+  color: var(--ok);
+}
+
+.badge.ok::before {
+  background: color-mix(in srgb, var(--ok) 13%, var(--ink-2));
+}
+
+.badge.warn {
+  color: var(--warn);
+}
+
+.badge.warn::before {
+  background: color-mix(in srgb, var(--warn) 13%, var(--ink-2));
+}
+
+.badge.bad {
+  color: var(--hot);
+}
+
+.badge.bad::before {
+  background: color-mix(in srgb, var(--hot) 14%, var(--ink-2));
+}
+
+/* Layout -------------------------------------------------------------- */
 
 .stack {
   display: flex;
@@ -259,140 +383,77 @@ option {
   flex: 1;
 }
 
-.page {
-  padding: 34px 40px 56px;
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-  max-width: 1240px;
-}
-
-/* Staggered entrance when a page opens. */
-.page > * {
-  animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-}
-.page > *:nth-child(2) {
-  animation-delay: 0.05s;
-}
-.page > *:nth-child(3) {
-  animation-delay: 0.1s;
-}
-.page > *:nth-child(4) {
-  animation-delay: 0.15s;
-}
-.page > *:nth-child(n + 5) {
-  animation-delay: 0.2s;
-}
-
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-}
-
-.page-header {
-  display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--line);
-  position: relative;
-}
-
-.page-header::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: -1px;
-  width: 64px;
-  height: 1px;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-}
-
-.page-header p {
-  margin-top: 8px;
-  max-width: 560px;
-}
-
-.kicker {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--accent);
-  margin-bottom: 8px;
-}
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
-  gap: 18px;
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--panel-2);
-  border: 1px solid var(--line-2);
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.badge.ok {
-  color: var(--ok);
-  border-color: rgba(62, 232, 154, 0.35);
-  background: rgba(62, 232, 154, 0.07);
-}
-
-.badge.warn {
-  color: var(--warn);
-  border-color: rgba(255, 194, 61, 0.35);
-  background: rgba(255, 194, 61, 0.07);
-}
-
-.badge.bad {
-  color: var(--bad);
-  border-color: rgba(255, 79, 98, 0.35);
-  background: rgba(255, 79, 98, 0.07);
-}
-
 .field {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-
-.field > label,
-.label {
-  font-weight: 500;
-}
-
-.hint {
-  font-size: 12.5px;
-  color: var(--muted);
+  gap: 8px;
 }
 
 .divider {
   height: 1px;
-  background: repeating-linear-gradient(90deg, var(--line-2) 0 4px, transparent 4px 8px);
   margin: 4px 0;
+  background: repeating-linear-gradient(90deg, var(--line-2) 0 6px, transparent 6px 11px);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(470px, 1fr));
+  gap: 18px;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 30px 36px 44px;
+}
+
+/* Page entrance: blocks slide in from the side, slanted, one after another. */
+.page > * {
+  animation: enter 0.5s var(--ease-out) both;
+}
+
+.page > *:nth-child(2) {
+  animation-delay: 0.05s;
+}
+
+.page > *:nth-child(3) {
+  animation-delay: 0.1s;
+}
+
+.page > *:nth-child(4) {
+  animation-delay: 0.15s;
+}
+
+.page > *:nth-child(n + 5) {
+  animation-delay: 0.2s;
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateX(30px) skewX(-6deg);
+  }
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--line-2);
-  border: 3px solid var(--bg);
+  background: var(--ink-4);
+  border: 4px solid var(--ink-0);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -401,5 +462,6 @@ option {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

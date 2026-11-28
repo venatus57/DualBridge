@@ -141,7 +141,8 @@ function createDemoApi(): Api {
     { model: "dual_shock4", name: "DualShock 4", transport: "bluetooth", battery: 14, charging: "discharging" },
     { model: "switch_pro", name: "Pro Controller", transport: "bluetooth", battery: 70, charging: "discharging" },
   ] as const;
-  const order = [0, 1, 2];
+  // Add "?empty" to the URL to start with no controller.
+  const order = location.search.includes("empty") ? [] : [0, 1, 2];
 
   const controllers = (): ControllerView[] => {
     const t = performance.now() - start;
@@ -155,7 +156,7 @@ function createDemoApi(): Api {
       const battery = k.battery;
       const ax = (v: number) => Math.round(128 + Math.max(-1, Math.min(1, v)) * 127);
       const names = ["cross", "circle", "square", "triangle", "l1", "r1", "dpad_up", "dpad_right"];
-      const pressed = [names[Math.floor(s / 0.4 + i * 3) % names.length]];
+      const pressed = (s + i * 0.37) % 1.1 < 0.3 ? [names[Math.floor(s / 1.1 + i * 3) % names.length]] : [];
       return {
         slot,
         identity,
@@ -204,7 +205,7 @@ function createDemoApi(): Api {
         hidhide_installed: false,
         hidhide_error: null,
         platform: "windows",
-        version: "0.2.0",
+        version: "0.3.0",
         demo: true,
         active_game_profile: null,
         conflicts: [],
@@ -267,9 +268,9 @@ function createDemoApi(): Api {
     async checkUpdate() {
       if (!location.search.includes("update")) return null;
       return {
-        version: "0.3.0",
+        version: "0.4.0",
         page: "https://github.com/venatus57/DualBridge/releases",
-        asset: { name: "DualBridge_0.3.0_x64-setup.exe", url: "", size: 1, sha256: null },
+        asset: { name: "DualBridge_0.4.0_x64-setup.exe", url: "", size: 1, sha256: null },
       };
     },
     async installUpdate() {

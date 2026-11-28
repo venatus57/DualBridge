@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fromHex, toHex } from "../color";
+  import { contrastText, fromHex, toHex } from "../color";
   import type { Rgb } from "../types";
 
   let {
@@ -17,10 +17,11 @@
 </script>
 
 <div class="color-input">
-  {#if label}<span class="label">{label}</span>{/if}
+  {#if label}<span class="name">{label}</span>{/if}
   <div class="row">
-    <label class="swatch bevel" style="background:{hex}; color:{hex}" title={hex}>
-      <input type="color" value={hex} oninput={(e) => onchange(fromHex(e.currentTarget.value))} aria-label={label} />
+    <label class="swatch" style="--c:{hex};--c-ink:{contrastText(hex)}" title={hex}>
+      <input type="color" value={hex} oninput={(e) => onchange(fromHex(e.currentTarget.value))} aria-label={label || hex} />
+      <span class="hex">{hex}</span>
     </label>
     {#if presets}
       <div class="presets">
@@ -29,7 +30,7 @@
             type="button"
             class="preset"
             class:active={p === hex}
-            style="background:{p}"
+            style="--c:{p}"
             aria-label={p}
             onclick={() => onchange(fromHex(p))}
           ></button>
@@ -45,20 +46,46 @@
     flex-direction: column;
     gap: 8px;
   }
+  .name {
+    font-weight: 550;
+  }
   .row {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     flex-wrap: wrap;
   }
   .swatch {
-    width: 44px;
-    height: 44px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    cursor: pointer;
     position: relative;
-    box-shadow: 0 0 18px -4px currentColor;
+    isolation: isolate;
+    width: 92px;
+    height: 38px;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 0 5px 12px;
+    cursor: pointer;
+    color: var(--c-ink);
+  }
+  .swatch::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    transform: skewX(var(--skew));
+    background: var(--c);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.25),
+      0 0 22px -6px var(--c);
+  }
+  .swatch:hover::before {
+    box-shadow:
+      inset 0 0 0 2px rgba(255, 255, 255, 0.6),
+      0 0 26px -4px var(--c);
+  }
+  .swatch:focus-within::before {
+    box-shadow:
+      0 0 0 2px var(--ink-0),
+      0 0 0 4px var(--volt);
   }
   .swatch input {
     position: absolute;
@@ -66,23 +93,35 @@
     opacity: 0;
     cursor: pointer;
   }
+  .hex {
+    font-family: var(--font-mono);
+    font-stretch: 80%;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    pointer-events: none;
+  }
   .presets {
     display: flex;
-    gap: 6px;
+    gap: 7px;
     flex-wrap: wrap;
+    padding-left: 3px;
   }
   .preset {
+    --b-bg: var(--c);
+    --b-bg-hover: var(--c);
     width: 22px;
-    height: 22px;
+    height: 24px;
     padding: 0;
-    border-radius: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .preset::before {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
   }
   .preset:hover {
     transform: translateY(-2px);
   }
-  .preset.active {
-    border-color: #fff;
-    box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px #fff;
+  .preset.active::before {
+    box-shadow:
+      0 0 0 2px var(--ink-1),
+      0 0 0 4px var(--paper);
   }
 </style>

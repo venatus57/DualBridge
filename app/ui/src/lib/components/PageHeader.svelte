@@ -1,40 +1,80 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import Glyph, { type Shape } from "./Glyph.svelte";
 
+  // Page title, versus-screen style: a huge outlined copy of the title sits
+  // behind it.
   let {
-    index,
-    glyph,
-    color,
+    num,
     title,
     subtitle = "",
     children,
-  }: { index: number; glyph: Shape; color: string; title: string; subtitle?: string; children?: Snippet } = $props();
+  }: { num: number; title: string; subtitle?: string; children?: Snippet } = $props();
 </script>
 
-<div class="page-header" style="--c:{color}">
-  <div>
-    <span class="kicker" style="color:{color}">
-      <Glyph shape={glyph} size={11} stroke={3} />
-      <span>0{index}</span>
-    </span>
+<header class="page-header">
+  <div class="ghost-wrap" aria-hidden="true"><span class="ghost">{title}</span></div>
+  <div class="heading">
+    <span class="tag kicker"><b>0{num}</b> / 04</span>
     <h1>{title}</h1>
-    {#if subtitle}<p class="muted">{subtitle}</p>{/if}
+    {#if subtitle}<p class="sub">{subtitle}</p>{/if}
   </div>
   {#if children}
-    <div class="spacer"></div>
-    {@render children()}
+    <div class="actions">{@render children()}</div>
   {/if}
-</div>
+</header>
 
 <style>
-  .kicker {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
+  .page-header {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 16px 24px;
+    padding: 4px 0 20px;
+    border-bottom: 1px solid var(--line);
   }
-  .page-header::after {
-    background: var(--c);
-    box-shadow: 0 0 12px var(--c);
+  .ghost-wrap {
+    position: absolute;
+    inset: -30px 0 0 0;
+    overflow: hidden;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .ghost {
+    position: absolute;
+    right: -6px;
+    bottom: -30px;
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 176px;
+    line-height: 1;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: transparent;
+    -webkit-text-stroke: 1px rgba(242, 239, 230, 0.07);
+  }
+  .heading {
+    flex: 1;
+    min-width: 300px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kicker b {
+    color: var(--volt);
+    font-weight: 600;
+  }
+  .sub {
+    max-width: 580px;
+    color: var(--text-2);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
   }
 </style>

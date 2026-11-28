@@ -1,15 +1,16 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import ColorInput from "../lib/components/ColorInput.svelte";
-  import PadGraphic from "../lib/components/PadGraphic.svelte";
+  import ControllerMirror from "../lib/components/ControllerMirror.svelte";
   import PageHeader from "../lib/components/PageHeader.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
   import Slider from "../lib/components/Slider.svelte";
   import Toggle from "../lib/components/Toggle.svelte";
   import ProfilePicker from "../lib/components/ProfilePicker.svelte";
-  import { hsv } from "../lib/color";
+  import { hsv, toHex } from "../lib/color";
   import { SLOT_COLORS } from "../lib/defaults";
   import { t, type Key } from "../lib/i18n.svelte";
+  import { ledPattern, playerColor, playerStyle } from "../lib/player";
   import {
     app,
     change,
@@ -99,25 +100,27 @@
   const toSpeed = (period: number, base: number) => Math.min(10, Math.max(1, Math.round(base / period)));
   const fromSpeed = (speed: number, base: number) => Math.round(base / speed);
 
-  // Tile swatches.
-  function tileStyle(type: EffectType): string {
+  // Tile swatches; each one animates its effect on hover and while chosen.
+  const rgb = (c: Rgb) => `rgb(${c.r},${c.g},${c.b})`;
+  function swatch(type: EffectType): string {
+    const c = toHex(currentColor());
     switch (type) {
       case "slot_color":
-        return `background: conic-gradient(${SLOT_COLORS.slice(0, 4).map((c) => `rgb(${c.r},${c.g},${c.b})`).join(",")}, rgb(0,64,255))`;
+        return `linear-gradient(90deg, ${SLOT_COLORS.slice(0, 4).map((s, i) => `${rgb(s)} ${i * 25}% ${(i + 1) * 25}%`).join(",")})`;
       case "rainbow":
-        return `background: linear-gradient(90deg, ${[0, 60, 120, 180, 240, 300, 360].map((h) => { const c = hsv(h, 1, 1); return `rgb(${c.r},${c.g},${c.b})`; }).join(",")})`;
+        return `linear-gradient(90deg, ${[0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720].map((h) => rgb(hsv(h, 1, 1))).join(",")})`;
       case "color_cycle":
-        return "background: linear-gradient(90deg, #5c8dff, #ff28a0, #00dcdc)";
-      case "battery_level":
-        return "background: linear-gradient(90deg, #ff1010, #ffd200, #00dc3c)";
-      case "off":
-        return "background: #111";
-      case "strobe":
-        return "background: repeating-linear-gradient(90deg, #fff 0 6px, #111 6px 14px)";
+        return `linear-gradient(90deg, ${c} 0 33.4%, #ff28a0 33.4% 66.7%, #00dcdc 66.7%)`;
       case "breathing":
-        return "background: radial-gradient(circle, #3ef0c4, #04110d 75%)";
+        return `radial-gradient(closest-side, ${c}, transparent)`;
+      case "battery_level":
+        return "linear-gradient(90deg, #ff1010, #ffd200, #00dc3c)";
+      case "strobe":
+        return "repeating-linear-gradient(90deg, #ffffff 0 12px, transparent 12px 20px)";
+      case "off":
+        return "linear-gradient(to top right, transparent calc(50% - 1px), #6a6873 50%, transparent calc(50% + 1px))";
       default:
-        return "background: #3ef0c4";
+        return `linear-gradient(${c}, ${c})`;
     }
   }
 
@@ -154,13 +157,7 @@
   });
 
   const previewColor = $derived(frames[frame] ?? "#000000");
-  const previewLeds = $derived.by(() => {
-    const m = lighting.player_leds;
-    if (m.type === "slot_number") return [0b00100, 0b01010, 0b10101, 0b11011, 0b11111][(previewSlot - 1) % 5];
-    if (m.type === "battery") return (1 << Math.ceil(previewBattery / 20)) - 1;
-    if (m.type === "custom") return m.pattern;
-    return 0;
-  });
+  const previewLeds = $derived(ledPattern(lighting, previewSlot, previewBattery));
 
   const brightnessOptions = $derived(
     (["high", "medium", "low"] as Brightness[]).map((v) => ({ value: v, label: t(`brightness.${v}` as Key) })),
@@ -174,15 +171,15 @@
 </script>
 
 <section class="page">
-  <PageHeader index={2} glyph="triangle" color="var(--tri)" title={t("lighting.title")} subtitle={t("lighting.subtitle")}>
+  <PageHeader num={2} title={t("lighting.title")} subtitle={t("lighting.subtitle")}>
     {#if !target}<ProfilePicker />{/if}
   </PageHeader>
 
   {#if app.controllers.length > 0}
     <div class="targets" role="radiogroup" aria-label={t("lighting.target")}>
-      <span class="tag mono">{t("lighting.target")}</span>
+      <span class="tag">{t("lighting.target")}</span>
       <button class="target" role="radio" aria-checked={!target} class:active={!target} onclick={() => setTarget("")}>
-        <span class="chip profile-chip"></span>{t("lighting.target.profile")}
+        <span class="chip all"></span>{t("lighting.target.profile")}
       </button>
       {#each app.controllers as c (c.identity)}
         <button
@@ -190,17 +187,17 @@
           role="radio"
           aria-checked={target?.identity === c.identity}
           class:active={target?.identity === c.identity}
-          style="--l:{c.lightbar}"
+          style={playerStyle(c)}
           onclick={() => setTarget(c.identity)}
         >
-          <span class="chip mono">{c.slot}</span>{c.name}
+          <span class="chip">P{c.slot}</span>{c.name}
         </button>
       {/each}
     </div>
   {/if}
 
   {#if target?.model === "switch_pro"}
-    <div class="notice custom">
+    <div class="notice info">
       <p>{t("lighting.noLightbar")}</p>
     </div>
   {/if}
@@ -212,7 +209,7 @@
       <button class="primary" onclick={customize}>{t("lighting.customize")}</button>
     </div>
   {:else if target}
-    <div class="notice custom">
+    <div class="notice info">
       <p>{t("lighting.custom")}</p>
       <div class="spacer"></div>
       <button onclick={resetToProfile}>{t("lighting.reset")}</button>
@@ -222,18 +219,23 @@
   <div class="layout" class:disabled={!editing}>
     <div class="card preview" style="--p:{previewColor}">
       <div class="preview-top">
-        <span class="tag mono">{t("lighting.preview")}</span>
-        <span class="hex mono">{previewColor.toUpperCase()}</span>
+        <span class="tag">{t("lighting.preview")}</span>
+        <span class="hex">{previewColor.toUpperCase()}</span>
       </div>
       <div class="stage">
         <div class="spill"></div>
-        <PadGraphic color={previewColor} dualsense={true} switchPro={target?.model === "switch_pro"} playerLeds={previewLeds} width={290} />
+        <ControllerMirror
+          model={target?.model ?? "dual_sense"}
+          input={target?.input ?? null}
+          color={target ? playerColor(target) : "#d9ff3d"}
+          light={previewColor}
+          leds={previewLeds}
+          width={300}
+        />
         <div class="floor"></div>
       </div>
       {#if lighting.effect.type === "battery_level" || lighting.low_battery.enabled || lighting.player_leds.type === "battery"}
-        <div class="battery-sim">
-          <Slider label="🔋" bind:value={previewBattery} min={0} max={100} step={1} format={(v) => `${v} %`} />
-        </div>
+        <Slider label={t("controller.battery")} bind:value={previewBattery} min={0} max={100} step={1} format={(v) => `${v} %`} />
       {/if}
     </div>
 
@@ -242,9 +244,8 @@
         <h2>{t("lighting.effect")}</h2>
         <div class="tiles">
           {#each EFFECTS as type (type)}
-            <button class="tile" class:active={lighting.effect.type === type} onclick={() => pick(type)}>
-              <span class="tile-swatch" style={tileStyle(type)}></span>
-              <span class="tile-check" aria-hidden="true"></span>
+            <button class="tile fx-{type}" class:active={lighting.effect.type === type} onclick={() => pick(type)}>
+              <span class="sw" style="--sw:{swatch(type)}"></span>
               <span class="tile-name">{t(`effect.${type}` as Key)}</span>
               <span class="tile-desc">{t(`effect.${type}.desc` as Key)}</span>
             </button>
@@ -340,6 +341,7 @@
                   class="led"
                   class:on={m.pattern & (1 << i)}
                   aria-label="LED {i + 1}"
+                  aria-pressed={!!(m.pattern & (1 << i))}
                   onclick={() => { m.pattern ^= 1 << i; save(); }}
                 ></button>
               {/each}
@@ -360,12 +362,7 @@
 </section>
 
 <style>
-  .tag {
-    font-size: 10px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--dim);
-  }
+  /* Who the lighting applies to. */
   .targets {
     display: flex;
     flex-wrap: wrap;
@@ -373,71 +370,97 @@
     gap: 8px;
   }
   .targets .tag {
-    margin-right: 6px;
+    margin-right: 8px;
   }
   .target {
+    --b-bg: var(--ink-2);
+    --b-bg-hover: var(--ink-3);
     display: inline-flex;
     align-items: center;
-    gap: 9px;
-    padding: 5px 12px 5px 5px;
-    background: var(--bg-2);
-    color: var(--muted);
+    gap: 10px;
+    padding: 5px 15px 5px 6px;
+    color: var(--text-2);
   }
   .target.active {
+    --b-bg: var(--ink-3);
+    --b-line: var(--pc);
     color: var(--text);
-    border-color: var(--l, var(--accent));
-    background: color-mix(in srgb, var(--l, var(--accent)) 12%, var(--bg-2));
-    box-shadow: 0 0 18px -6px var(--l, var(--accent));
+  }
+  .target.active::before {
+    box-shadow: 0 0 22px -8px var(--pc);
   }
   .chip {
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    font-size: 11px;
-    color: #fff;
-    background: var(--l);
-    box-shadow: 0 0 10px -2px var(--l);
-    text-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
+    position: relative;
+    isolation: isolate;
+    min-width: 30px;
+    padding: 3px 7px 2px;
+    text-align: center;
+    color: var(--pc-ink);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 15px;
+    line-height: 1;
   }
-  .profile-chip {
-    background: repeating-linear-gradient(45deg, var(--line-2) 0 3px, var(--panel-2) 3px 6px);
-    box-shadow: none;
+  .chip::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    transform: skewX(var(--skew));
+    background: var(--pc);
   }
+  .chip.all {
+    height: 20px;
+  }
+  .chip.all::before {
+    background: repeating-linear-gradient(102deg, var(--volt) 0 4px, var(--ink-4) 4px 8px);
+  }
+
   .notice {
+    --n: var(--warn);
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 12px;
-    padding: 12px 16px;
-    background: linear-gradient(90deg, rgba(255, 194, 61, 0.08), transparent 70%);
-    border-left: 2px solid var(--warn);
+    gap: 14px;
+    padding: 12px 18px 12px 0;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--n) 11%, transparent), transparent 75%);
   }
-  .notice.custom {
-    background: linear-gradient(90deg, var(--accent-soft), transparent 70%);
-    border-left-color: var(--accent);
+  .notice::before {
+    content: "";
+    align-self: stretch;
+    width: 6px;
+    margin: -12px 4px -12px 0;
+    background: var(--n);
+  }
+  .notice.info {
+    --n: var(--volt);
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    gap: 18px;
+    align-items: start;
   }
   .layout.disabled {
     opacity: 0.4;
     filter: saturate(0.4);
     pointer-events: none;
   }
-  .layout {
-    display: grid;
-    grid-template-columns: 350px 1fr;
-    gap: 18px;
-    align-items: start;
-  }
+
+  /* Preview stage. */
   .preview {
     position: sticky;
-    top: 0;
+    top: 16px;
     display: flex;
     flex-direction: column;
     gap: 14px;
     overflow: hidden;
-    padding: 16px;
-    background: #06070a;
-    border-color: color-mix(in srgb, var(--p) 25%, var(--line));
+    padding: 16px 18px;
+    background: #070708;
+    border-color: color-mix(in srgb, var(--p) 22%, var(--line));
   }
   .preview-top {
     display: flex;
@@ -445,27 +468,29 @@
     align-items: baseline;
   }
   .hex {
+    font-family: var(--font-mono);
+    font-stretch: 85%;
     font-size: 12px;
     color: var(--p);
-    text-shadow: 0 0 8px var(--p);
+    text-shadow: 0 0 10px var(--p);
   }
   .stage {
     position: relative;
-    height: 260px;
+    height: 250px;
     display: grid;
     place-items: center;
-    margin: 0 -16px;
+    margin: 0 -18px;
   }
   .spill {
     position: absolute;
-    top: -20px;
-    left: 10%;
-    right: 10%;
-    height: 170px;
+    top: -30px;
+    left: 8%;
+    right: 8%;
+    height: 180px;
     background: radial-gradient(closest-side, var(--p), transparent);
-    opacity: 0.35;
+    opacity: 0.32;
   }
-  .stage :global(svg) {
+  .stage :global(.mirror) {
     position: relative;
   }
   .floor {
@@ -473,80 +498,133 @@
     bottom: 0;
     left: 0;
     right: 0;
-    height: 70px;
+    height: 74px;
     background:
-      radial-gradient(60% 100% at 50% 0%, color-mix(in srgb, var(--p) 45%, transparent), transparent 70%),
-      repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 22px);
+      radial-gradient(60% 100% at 50% 0%, color-mix(in srgb, var(--p) 40%, transparent), transparent 70%),
+      repeating-linear-gradient(102deg, rgba(242, 239, 230, 0.06) 0 1px, transparent 1px 22px);
     mask-image: linear-gradient(180deg, #000, transparent);
     transform: perspective(200px) rotateX(35deg);
     transform-origin: top;
   }
-  .battery-sim {
-    width: 100%;
-  }
+
+  /* Effect tiles. */
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 10px;
   }
   .tile {
-    position: relative;
+    --b-bg: var(--ink-2);
+    --b-bg-hover: var(--ink-3);
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 3px;
+    padding: 12px 12px 12px;
     text-align: left;
-    padding: 0 0 10px;
-    overflow: hidden;
-    background: var(--bg-2);
   }
-  .tile:hover .tile-swatch {
-    filter: brightness(1.15);
+  .tile::before {
+    transform: none;
   }
   .tile.active {
-    border-color: var(--accent);
-    box-shadow: 0 0 22px -8px var(--accent);
+    --b-bg: color-mix(in srgb, var(--volt) 8%, var(--ink-2));
+    --b-bg-hover: color-mix(in srgb, var(--volt) 12%, var(--ink-2));
+    --b-line: var(--volt);
   }
-  .tile-swatch {
-    width: 100%;
-    height: 34px;
-    margin-bottom: 7px;
-    transition: filter 0.2s;
-  }
-  .tile-check {
+  .tile.active::after {
+    content: "";
     position: absolute;
-    top: 6px;
-    right: 6px;
-    width: 10px;
-    height: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.6);
-    background: rgba(0, 0, 0, 0.4);
+    top: -1px;
+    right: -1px;
+    border-style: solid;
+    border-width: 0 18px 18px 0;
+    border-color: transparent var(--volt) transparent transparent;
   }
-  .tile.active .tile-check {
-    background: var(--accent);
-    border-color: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
+  .sw {
+    align-self: stretch;
+    height: 34px;
+    margin: 0 4px 9px;
+    transform: skewX(var(--skew));
+    background: var(--sw), #121216;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   }
   .tile-name {
-    padding: 0 10px;
     font-family: var(--font-display);
-    font-weight: 600;
+    font-style: italic;
+    font-weight: 850;
+    font-stretch: 68%;
+    font-size: 17px;
+    line-height: 1;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
   }
   .tile-desc {
-    padding: 0 10px;
     font-size: 12px;
-    color: var(--muted);
+    line-height: 1.35;
+    color: var(--text-2);
   }
+  /* Each swatch plays its effect on hover and while chosen. */
+  .fx-breathing .sw {
+    animation: breathe 2.6s ease-in-out infinite paused;
+  }
+  .fx-rainbow .sw {
+    background-size: 200% 100%;
+    animation: slide 3s linear infinite paused;
+  }
+  .fx-color_cycle .sw {
+    animation: cycle 2.4s steps(3, jump-none) infinite paused;
+  }
+  .tile:hover.fx-color_cycle .sw,
+  .tile.active.fx-color_cycle .sw {
+    background-size: 300% 100%;
+  }
+  .fx-strobe .sw {
+    animation: strobe 0.7s steps(1) infinite paused;
+  }
+  .fx-battery_level .sw {
+    background:
+      var(--sw) no-repeat,
+      #121216;
+    background-size: 30% 100%;
+    animation: charge 2.6s var(--ease-out) infinite paused;
+  }
+  .tile:hover .sw,
+  .tile.active .sw {
+    animation-play-state: running;
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.12;
+    }
+  }
+  @keyframes slide {
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @keyframes cycle {
+    to {
+      background-position: 100% 0;
+    }
+  }
+  @keyframes strobe {
+    50% {
+      opacity: 0.08;
+    }
+  }
+  @keyframes charge {
+    to {
+      background-size: 100% 100%;
+    }
+  }
+
   .params {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 18px;
+    gap: 20px;
     align-items: start;
   }
   .indent {
-    padding-left: 14px;
+    padding-left: 16px;
     border-left: 1px dashed var(--line-2);
   }
   .cycle {
@@ -558,22 +636,26 @@
   .cycle-item {
     display: flex;
     align-items: center;
+    gap: 2px;
   }
   .leds {
     display: flex;
     gap: 10px;
-    padding: 6px 0;
+    padding: 6px 4px;
   }
   .led {
-    width: 22px;
-    height: 8px;
+    --b-bg: var(--ink-3);
+    --b-bg-hover: var(--ink-4);
+    width: 30px;
+    height: 12px;
     padding: 0;
-    border-radius: 0;
-    background: var(--bg-2);
   }
   .led.on {
-    background: #fff;
-    box-shadow: 0 0 10px #fff;
+    --b-bg: #fff;
+    --b-bg-hover: #fff;
+  }
+  .led.on::before {
+    box-shadow: 0 0 12px rgba(255, 255, 255, 0.8);
   }
   @media (max-width: 1000px) {
     .layout {
