@@ -26,10 +26,13 @@ struct MockState {
     written: Vec<Vec<u8>>,
     features: HashMap<u8, Vec<u8>>,
     open_count: usize,
+    open_attempts: usize,
     max_opens: Option<usize>,
     /// Switched off but still listed, like a Bluetooth controller on Windows:
     /// reads time out and feature requests fail.
     silent: bool,
+    /// Refuse this many writes (as a busy controller does).
+    fail_writes: usize,
     responder: Option<Responder>,
 }
 
@@ -79,9 +82,20 @@ impl MockController {
         self.shared.state.lock().unwrap().open_count
     }
 
+    /// Number of attempts to open the device, failed ones included.
+    pub fn open_attempts(&self) -> usize {
+        self.shared.state.lock().unwrap().open_attempts
+    }
+
     /// Limits how many handles can be opened (to test the single-handle path).
     pub fn set_max_opens(&self, max: usize) {
         self.shared.state.lock().unwrap().max_opens = Some(max);
+    }
+
+    /// Makes the next `n` writes fail without disconnecting, like a
+    /// controller that is momentarily busy.
+    pub fn fail_next_writes(&self, n: usize) {
+        self.shared.state.lock().unwrap().fail_writes = n;
     }
 
     /// Unplugs the device: open handles start failing and enumeration no
@@ -222,6 +236,7 @@ impl HidBackend for MockBackend {
             .clone();
         {
             let mut s = shared.state.lock().unwrap();
+            s.open_attempts += 1;
             if !s.connected {
                 return Err(HidError::Disconnected);
             }
@@ -269,6 +284,10 @@ impl HidDevice for MockDevice {
         let mut s = self.shared.state.lock().unwrap();
         if !s.connected {
             return Err(HidError::Disconnected);
+        }
+        if s.fail_writes > 0 {
+            s.fail_writes -= 1;
+            return Err(HidError::Other("device busy".into()));
         }
         s.written.push(report.to_vec());
         if let Some(reply) = s.responder.as_ref().and_then(|f| f(report)) {

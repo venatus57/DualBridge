@@ -1,6 +1,7 @@
 //! Controller manager and I/O threads, driven by the mock backend.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use dualbridge_core::color::Rgb;
@@ -124,6 +125,59 @@ fn output_is_written_on_change_only() {
 }
 
 #[test]
+fn refused_output_is_sent_again() {
+    let backend = MockBackend::default();
+    let pad = backend.add(Model::DualSense, Transport::Usb, "pad-1");
+    // The controller is busy for the first two writes.
+    pad.fail_next_writes(2);
+    let (mut m, _rx) = manager(&backend);
+    m.poll().unwrap();
+    let written = pad.wait_written(1, WAIT);
+    assert_eq!(written[0][0], 0x02);
+    assert_eq!(written[0][1 + 44], 1); // red = slot number
+                                       // The one-shot request is still in the report that got through...
+    assert_eq!(written[0][1 + 41], 0x02);
+    // ...which is then not sent again.
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(pad.written().len(), 1);
+
+    // Newer output replaces a refused report instead of queueing behind it.
+    let shared = m.get(1).unwrap().clone();
+    pad.fail_next_writes(1);
+    shared.update_output(|o| o.rumble_strong = 10);
+    shared.update_output(|o| o.rumble_strong = 20);
+    let written = pad.wait_written(2, WAIT);
+    assert_eq!(written[1][1 + 3], 20);
+    assert_eq!(written[1][1 + 41], 0x00);
+
+    // A controller that keeps refusing is not hammered forever: the report
+    // is dropped after a few tries, and later output still goes out.
+    pad.fail_next_writes(1000);
+    shared.update_output(|o| o.rumble_strong = 30);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(pad.written().len(), 2);
+    pad.fail_next_writes(0);
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(pad.written().len(), 2);
+    shared.update_output(|o| o.rumble_strong = 40);
+    let written = pad.wait_written(3, WAIT);
+    assert_eq!(written[2][1 + 3], 40);
+}
+
+#[test]
+fn single_handle_fallback_retries_refused_output() {
+    let backend = MockBackend::default();
+    let pad = backend.add(Model::DualSense, Transport::Usb, "pad-1");
+    pad.set_max_opens(1);
+    pad.fail_next_writes(1);
+    let (mut m, _rx) = manager(&backend);
+    m.poll().unwrap();
+    let written = pad.wait_written(1, WAIT);
+    assert_eq!(written[0][0], 0x02);
+    assert_eq!(written[0][1 + 41], 0x02);
+}
+
+#[test]
 fn single_handle_fallback_writes_from_input_thread() {
     let backend = MockBackend::default();
     let pad = backend.add(Model::DualSense, Transport::Usb, "pad-1");
@@ -175,6 +229,126 @@ fn hotplug_and_packed_slots() {
         vec![1, 2, 3]
     );
     drop((a, c));
+}
+
+#[test]
+fn controller_that_fails_to_open_is_retried_quickly_then_rarely() {
+    let backend = MockBackend::default();
+    let pad = backend.add(Model::DualSense, Transport::Usb, "pad-1");
+    // Not ready yet: it cannot be opened.
+    pad.set_max_opens(0);
+    // Counts what the factory builds.
+    let created = Arc::new(AtomicUsize::new(0));
+    let counter = created.clone();
+    let mut m = ControllerManager::new(backend.clone(), move |_: &DeviceInfo, _: u8| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let sink: Box<dyn InputSink> = Box::new(|_: &ControllerState| {});
+        (sink, OutputState::default())
+    });
+
+    // Reported once.
+    let events = m.poll().unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [ManagerEvent::OpenFailed { .. }]
+    ));
+    assert_eq!(pad.open_attempts(), 1);
+    // Nothing was built for it (no virtual controller plugged in and out).
+    assert_eq!(created.load(Ordering::SeqCst), 0);
+    // Tried again on each of the next three polls, silently...
+    for attempts in 2..=4 {
+        assert!(m.poll().unwrap().is_empty());
+        assert_eq!(pad.open_attempts(), attempts);
+    }
+    // ...then only every fifth poll.
+    assert!(m.poll().unwrap().is_empty());
+    assert_eq!(pad.open_attempts(), 4);
+    assert!(m.poll().unwrap().is_empty());
+    assert_eq!(pad.open_attempts(), 5);
+
+    // Once it can be opened, the next try connects it.
+    pad.set_max_opens(usize::MAX);
+    let mut connected = Vec::new();
+    for _ in 0..5 {
+        connected = connected_slots(&m.poll().unwrap());
+        if !connected.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(connected, vec![1]);
+    assert_eq!(created.load(Ordering::SeqCst), 1);
+    // And a later failure starts with quick retries again.
+    pad.disconnect();
+    wait_until(|| !m.get(1).unwrap().is_connected());
+    m.poll().unwrap();
+    assert!(m.get(1).is_none());
+}
+
+/// Identities by slot.
+fn lineup(m: &ControllerManager<MockBackend>) -> Vec<(u8, String)> {
+    m.controllers()
+        .map(|(slot, c)| (slot, c.info.identity().to_string()))
+        .collect()
+}
+
+/// Unplugs and replugs a controller between two polls.
+fn blip(m: &ControllerManager<MockBackend>, pad: &MockController, slot: u8) {
+    let shared = m.get(slot).unwrap().clone();
+    pad.disconnect();
+    wait_until(|| !shared.is_connected());
+    pad.reconnect();
+}
+
+#[test]
+fn controller_back_within_one_poll_keeps_its_slot() {
+    let backend = MockBackend::default();
+    let a = backend.add(Model::DualSense, Transport::Usb, "a");
+    let b = backend.add(Model::DualShock4, Transport::Usb, "b");
+    let c = backend.add(Model::DualSense, Transport::Usb, "c");
+    let (mut m, _rx) = manager(&backend);
+    m.poll().unwrap();
+    let all = [
+        (1, "a".to_string()),
+        (2, "b".to_string()),
+        (3, "c".to_string()),
+    ];
+    assert_eq!(lineup(&m), all);
+
+    // The first player's controller hiccups: nobody changes number.
+    blip(&m, &a, 1);
+    let events = m.poll().unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            ManagerEvent::Disconnected { slot: 1, .. },
+            ManagerEvent::Connected { slot: 1, .. }
+        ]
+    ));
+    assert_eq!(lineup(&m), all);
+    // Its first lightbar color is the one of slot 1 again.
+    assert_eq!(m.get(1).unwrap().output().lightbar, Rgb::new(1, 0, 0));
+
+    // Two hiccup at once, in the middle and at the end.
+    blip(&m, &b, 2);
+    blip(&m, &c, 3);
+    assert_eq!(connected_slots(&m.poll().unwrap()), vec![2, 3]);
+    assert_eq!(lineup(&m), all);
+
+    // One leaves for good while a later one hiccups: slots still pack, and
+    // the one that came back stays ahead of the one that never left.
+    a.disconnect();
+    blip(&m, &b, 2);
+    let events = m.poll().unwrap();
+    assert_eq!(connected_slots(&events), vec![1]);
+    assert_eq!(lineup(&m), [(1, "b".to_string()), (2, "c".to_string())]);
+
+    // Gone for a whole poll, a controller is a newcomer: next free slot.
+    b.disconnect();
+    m.poll().unwrap();
+    assert_eq!(lineup(&m), [(1, "c".to_string())]);
+    b.reconnect();
+    assert_eq!(connected_slots(&m.poll().unwrap()), vec![2]);
+    assert_eq!(lineup(&m), [(1, "c".to_string()), (2, "b".to_string())]);
 }
 
 #[test]

@@ -37,7 +37,8 @@ app/
 
 - One dedicated input thread per controller: blocking HID read, parse, map, push to the virtual controller, then read again. No allocation, locking against the UI, or logging on this path.
 - Raise that thread's priority (Windows: MMCSS "Games" task via `AvSetMmThreadCharacteristics`).
-- The UI never sits on the input path. It receives a throttled state snapshot (~60 Hz) through Tauri events.
+- The UI never sits on the input path. It receives a throttled state snapshot (~60 Hz) through Tauri events, and only while its window is on screen: hidden in the tray or minimized, nothing is sent.
+- Listing, opening and setting up devices (hotplug) runs on its own thread: it can take seconds and must never stall lighting or the UI snapshots.
 - Lighting and rumble output run on a separate writer so output reports never delay input.
 - Add a built-in latency meter (report-arrival-to-virtual-update time) that users can see in the app.
 

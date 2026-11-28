@@ -1,0 +1,6 @@
+# Working files: the source photos, the cut-outs and the results are not kept
+# here (the results live in app/ui/src/assets/controllers).
+venv/
+out/
+*.jpg
+*.png

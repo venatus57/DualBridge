@@ -32,7 +32,27 @@
     await change(api.setPreferences({ first_run_done: true }));
     app.wizard = false;
   }
+
+  // On the driver step, look again every two seconds while something is
+  // missing: the line turns green by itself once its installer is done.
+  $effect(() => {
+    if (step !== 1 || o?.platform !== "windows") return;
+    if (o.virtual_status === "ready" && o.hidhide_installed) return;
+    const id = setInterval(() => refreshOverview().catch(() => {}), 2000);
+    return () => clearInterval(id);
+  });
+
+  // Enter moves on (except from a button or a field, which use it already).
+  function keys(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (e.key !== "Enter" || tag === "BUTTON" || tag === "INPUT" || tag === "SELECT") return;
+    e.preventDefault();
+    if (step < STEPS - 1) step++;
+    else finish();
+  }
 </script>
+
+<svelte:window onkeydown={keys} />
 
 <div class="overlay">
   <div class="backdrop" aria-hidden="true">
@@ -56,7 +76,7 @@
     {#key step}
       <div class="body">
         {#if step === 0}
-          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={280} />
+          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={280} hud={false} />
           <h1>{t("welcome.step1.title")}</h1>
           <p class="muted">{t("welcome.step1.text")}</p>
         {:else if step === 1}
@@ -104,7 +124,7 @@
           {/if}
         {:else if step === 3}
           <h1>{t("welcome.step4.title")}</h1>
-          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} />
+          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} hud={false} />
           <p class="muted">{t("welcome.step4.text")}</p>
           <div class="choices">
             <button class="choice" class:active={slotColors} aria-pressed={slotColors} onclick={() => (slotColors = true)}>
@@ -115,7 +135,7 @@
             </div>
           </div>
         {:else}
-          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} />
+          <ControllerMirror model="dual_sense" color={previewColor} light={previewColor} leds={0b00100} width={250} hud={false} />
           <h1>{t("welcome.step5.title")}</h1>
           <p class="muted">{t("welcome.step5.text")}</p>
         {/if}

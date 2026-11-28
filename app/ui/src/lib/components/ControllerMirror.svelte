@@ -1,7 +1,8 @@
 <script lang="ts" module>
+  import type { PadKind } from "../controllerArt";
   import type { Model } from "../types";
 
-  export type PadKind = "ps5" | "edge" | "ps4" | "pro";
+  export type { PadKind };
 
   export function padKind(model: Model): PadKind {
     switch (model) {
@@ -18,10 +19,16 @@
 </script>
 
 <script lang="ts">
-  // The controller seen from above, drawn in line art. Everything pressed
-  // lights up in the player color, sticks move, triggers fill and touchpad
-  // fingers show: a live mirror of the controller in the player's hands.
-  import { contrastText } from "../color";
+  // The controller in the player's hands: a photo of the real one, alive.
+  // Everything pressed lights up in the player color, the sticks move, the
+  // triggers fill, touchpad fingers show and the light bar takes the color
+  // the controller really has.
+  //
+  // The photo (with its shadow) and the light bar are still pictures, and the
+  // stick caps only move with a transform: playing costs almost nothing to
+  // draw, and nothing is blurred or filtered while it runs.
+  import { ART, ART_H, ART_TOP, ART_W, GAUGE_H, GAUGE_LEAN, GAUGE_W, PHOTO_PAD, type Box, type Pt, type Spot } from "../controllerArt";
+  import { contrastText, fromHex } from "../color";
   import type { InputView } from "../types";
 
   let {
@@ -31,6 +38,7 @@
     light,
     leds = 0,
     width = 360,
+    hud = true,
   }: {
     model?: Model;
     input?: InputView | null;
@@ -41,276 +49,328 @@
     /** Player LEDs, bit 0 = leftmost. */
     leds?: number;
     width?: number;
+    /** Trigger gauges and shoulder marks above the controller. Without them
+     *  the view is just the controller, for places that only show it off. */
+    hud?: boolean;
   } = $props();
 
   const uid = $props.id();
   const kind = $derived(padKind(model));
+  const art = $derived(ART[kind]);
   const ps = $derived(kind !== "pro");
   const ink = $derived(contrastText(color));
   const glow = $derived(light ?? color);
+  // The white core of the light bar fades with its brightness.
+  const lit = $derived.by(() => {
+    const c = fromHex(glow);
+    return Math.max(c.r, c.g, c.b) / 255;
+  });
+
+  // Every controller sits in the same frame, centered under the gauges.
+  const top = $derived(hud ? ART_TOP : 0);
+  const height = $derived(ART_H - ART_TOP + top);
+  const oy = $derived(top + (ART_H - ART_TOP - art.h) / 2);
+  const pct = (v: number, of: number) => `${((v / of) * 100).toFixed(3)}%`;
+  /** Places a layer over the frame, from a box in photo units. */
+  const place = (b: Box) => `left:${pct(b[0], ART_W)};top:${pct(b[1] + oy, height)};width:${pct(b[2], ART_W)};height:${pct(b[3], height)}`;
 
   const has = (b: string) => input?.buttons.includes(b) ?? false;
-  const off = (v: number | undefined) => (v === undefined ? 0 : ((v - 128) / 128) * 8);
+  const push = (v: number | undefined) => (v === undefined ? 0 : ((v - 128) / 128) * art.travel);
+  const lx = $derived(push(input?.lx));
+  const ly = $derived(push(input?.ly));
+  const rx = $derived(push(input?.rx));
+  const ry = $derived(push(input?.ry));
 
-  const BODY =
-    "M200 46C236 46 262 42 292 44C322 46 346 54 360 70C374 88 380 112 386 140C392 168 400 196 394 216" +
-    "C388 236 360 246 340 236C322 228 312 210 300 194C288 178 262 168 236 168L164 168" +
-    "C138 168 112 178 100 194C88 210 78 228 60 236C40 246 12 236 6 216C0 196 8 168 14 140" +
-    "C20 112 26 88 40 70C54 54 78 46 108 44C138 42 164 46 200 46Z";
-  const L2 = "M59.5 12L119.5 12L116 28L56 28Z";
-  const R2 = "M283.5 12L343.5 12L340 28L280 28Z";
+  const fingers = $derived.by(() => {
+    const pad = art.touchpad;
+    if (!pad || !input) return [];
+    const [tl, tr, br, bl] = pad.quad;
+    const mix = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const unit = (v: number, range: number) => Math.min(1, Math.max(0, v / range));
+    return input.touch
+      .filter((f) => f.active)
+      .map((f) => {
+        const u = unit(f.x, 1920);
+        return mix(mix(tl, tr, u), mix(bl, br, u), unit(f.y, pad.range));
+      });
+  });
 
-  // Positions: the Pro Controller swaps the left stick and the D-pad.
-  const dpad = $derived(ps ? { x: 82, y: 104 } : { x: 150, y: 148 });
-  const lstick = $derived(ps ? { x: 150, y: 146 } : { x: 82, y: 104 });
-  const rstick = $derived(ps ? { x: 250, y: 146 } : { x: 250, y: 148 });
-  const face = { x: 318, y: 104 };
+  // Trigger gauges, leaning like the rest of the interface.
+  const frame = ([x, y]: Pt) => `M${x} ${y}L${x + GAUGE_W} ${y}L${x + GAUGE_W - GAUGE_LEAN} ${y + GAUGE_H}L${x - GAUGE_LEAN} ${y + GAUGE_H}Z`;
+  const l2 = $derived(((input?.l2 ?? 0) / 255) * (GAUGE_W + GAUGE_LEAN));
+  const r2 = $derived(((input?.r2 ?? 0) / 255) * (GAUGE_W + GAUGE_LEAN));
 
-  // D-pad arms pointing at the center.
-  function arms(cx: number, cy: number) {
-    const w = 6.5;
-    return {
-      dpad_up: `${cx - w},${cy - 22} ${cx + w},${cy - 22} ${cx + w},${cy - 8} ${cx},${cy - 2} ${cx - w},${cy - 8}`,
-      dpad_down: `${cx - w},${cy + 22} ${cx + w},${cy + 22} ${cx + w},${cy + 8} ${cx},${cy + 2} ${cx - w},${cy + 8}`,
-      dpad_left: `${cx - 22},${cy - w} ${cx - 22},${cy + w} ${cx - 8},${cy + w} ${cx - 2},${cy} ${cx - 8},${cy - w}`,
-      dpad_right: `${cx + 22},${cy - w} ${cx + 22},${cy + w} ${cx + 8},${cy + w} ${cx + 2},${cy} ${cx + 8},${cy - w}`,
-    };
-  }
-  const dpadArms = $derived(Object.entries(arms(dpad.x, dpad.y)));
+  // The Pro Controller shows a player number as that many lights.
+  const lights = $derived.by(() => {
+    const n = art.leds.at.length;
+    const on = (i: number) => (leds & (1 << i)) !== 0;
+    if (ps) return art.leds.at.map((_, i) => on(i));
+    const count = Math.min(n, [0, 1, 2, 3, 4].filter(on).length);
+    return art.leds.at.map((_, i) => i < count);
+  });
 
-  // Face buttons by position; the Pro Controller labels them X A B Y.
-  const FACE = [
-    { b: "triangle", dx: 0, dy: -20, letter: "X" },
-    { b: "circle", dx: 20, dy: 0, letter: "A" },
-    { b: "cross", dx: 0, dy: 20, letter: "B" },
-    { b: "square", dx: -20, dy: 0, letter: "Y" },
-  ];
-
-  const pad = $derived(
-    kind === "ps4" ? { x: 150, y: 52, w: 100, h: 58, r: 9, th: 942 } : { x: 146, y: 52, w: 108, h: 66, r: 12, th: 1080 },
-  );
-  const fingers = $derived(
-    ps && input ? input.touch.filter((f) => f.active).map((f) => ({ x: pad.x + (f.x / 1920) * pad.w, y: pad.y + (f.y / pad.th) * pad.h })) : [],
-  );
-
-  const l2 = $derived(((input?.l2 ?? 0) / 255) * 68);
-  const r2 = $derived(((input?.r2 ?? 0) / 255) * 68);
-  const proLit = $derived(Math.min(4, [0, 1, 2, 3, 4].filter((i) => leds & (1 << i)).length));
+  const spots = $derived(kind === "edge" && art.edge ? [...art.spots, ...art.edge] : art.spots);
+  const center = (s: Spot): Pt => s.at ?? (s.e ? [s.e[0], s.e[1]] : s.bar ? [s.bar[0], s.bar[1]] : [0, 0]);
 </script>
 
-<svg class="mirror" viewBox="0 0 400 250" {width} aria-hidden="true" style="--pc:{color};--pc-ink:{ink};--glow:{glow}">
-  <defs>
-    <linearGradient id="{uid}-body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1e1e25" />
-      <stop offset="1" stop-color="#111115" />
-    </linearGradient>
-    <clipPath id="{uid}-l2"><path d={L2} /></clipPath>
-    <clipPath id="{uid}-r2"><path d={R2} /></clipPath>
-  </defs>
-
-  <!-- Triggers fill with the analog value. -->
-  <path class="frame" d={L2} />
-  {#if l2 > 0}<rect class="fill" clip-path="url(#{uid}-l2)" x="54" y="10" width={l2} height="20" />{/if}
-  <text class="tl" x="47" y="23.5" text-anchor="end">L2</text>
-  <path class="frame" d={R2} />
-  {#if r2 > 0}<rect class="fill" clip-path="url(#{uid}-r2)" x={346 - r2} y="10" width={r2} height="20" />{/if}
-  <text class="tl" x="353" y="23.5">R2</text>
-
-  <path class="shoulder" class:on={has("l1")} d="M112 37C84 38 62 45 48 59" />
-  <path class="shoulder" class:on={has("r1")} d="M288 37C316 38 338 45 352 59" />
-
-  <path class="body" d={BODY} fill="url(#{uid}-body)" />
-
-  {#if kind === "edge"}
-    <rect class="part paddle" class:on={has("left_paddle")} x="58" y="196" width="9" height="22" rx="4.5" transform="rotate(-24 62.5 207)" />
-    <rect class="part paddle" class:on={has("right_paddle")} x="333" y="196" width="9" height="22" rx="4.5" transform="rotate(24 337.5 207)" />
-  {/if}
-
-  {#if ps}
-    <rect class="part" class:on={has("touchpad")} x={pad.x} y={pad.y} width={pad.w} height={pad.h} rx={pad.r} />
-    {#each fingers as f, i (i)}
-      <circle class="finger" cx={f.x} cy={f.y} r="4.5" />
-    {/each}
-    {#if kind === "ps4"}
-      <path class="lightbar-base" d="M154 45L246 45" />
-      <path class="lightbar" d="M154 45L246 45" />
-      <rect class="part" class:on={has("share")} x="132" y="51" width="6" height="13" rx="3" transform="rotate(-12 135 57.5)" />
-      <rect class="part" class:on={has("options")} x="262" y="51" width="6" height="13" rx="3" transform="rotate(12 265 57.5)" />
-    {:else}
-      <path class="lightbar-base" d="M139 60Q132 86 140 114M261 60Q268 86 260 114" />
-      <path class="lightbar" d="M139 60Q132 86 140 114M261 60Q268 86 260 114" />
-      <rect class="part" class:on={has("share")} x="127" y="50" width="6.5" height="14" rx="3.25" transform="rotate(-18 130 57)" />
-      <rect class="part" class:on={has("options")} x="266.5" y="50" width="6.5" height="14" rx="3.25" transform="rotate(18 270 57)" />
-      {#each [0, 1, 2, 3, 4] as i (i)}
-        <circle class="led" class:on={leds & (1 << i)} cx={188 + i * 6} cy="126" r="1.8" />
-      {/each}
-      <rect class="part" class:on={has("mute")} x="193" y="151" width="14" height="5" rx="2.5" />
-    {/if}
-    <circle class="part" class:on={has("ps")} cx="200" cy="140" r="6.5" />
-    {#if kind === "edge"}
-      <rect class="part" class:on={has("left_fn")} x="176" y="160" width="10" height="4.5" rx="2.25" />
-      <rect class="part" class:on={has("right_fn")} x="214" y="160" width="10" height="4.5" rx="2.25" />
-    {/if}
+{#snippet glyph(g: NonNullable<Spot["glyph"]>, x: number, y: number, k: number)}
+  {#if g === "triangle"}
+    <path class="glyph" d="M{x} {y - k}L{x + k * 0.98} {y + k * 0.7}L{x - k * 0.98} {y + k * 0.7}Z" />
+  {:else if g === "circle"}
+    <circle class="glyph" cx={x} cy={y} r={k * 0.9} />
+  {:else if g === "cross"}
+    <path class="glyph" d="M{x - k * 0.76} {y - k * 0.76}L{x + k * 0.76} {y + k * 0.76}M{x + k * 0.76} {y - k * 0.76}L{x - k * 0.76} {y + k * 0.76}" />
+  {:else if g === "square"}
+    <rect class="glyph" x={x - k * 0.8} y={y - k * 0.8} width={k * 1.6} height={k * 1.6} />
+  {:else if g === "up"}
+    <path class="glyph solid" d="M{x} {y - k * 0.6}L{x + k} {y + k * 0.6}L{x - k} {y + k * 0.6}Z" />
+  {:else if g === "down"}
+    <path class="glyph solid" d="M{x} {y + k * 0.6}L{x + k} {y - k * 0.6}L{x - k} {y - k * 0.6}Z" />
+  {:else if g === "left"}
+    <path class="glyph solid" d="M{x - k * 0.6} {y}L{x + k * 0.6} {y - k}L{x + k * 0.6} {y + k}Z" />
+  {:else if g === "right"}
+    <path class="glyph solid" d="M{x + k * 0.6} {y}L{x - k * 0.6} {y - k}L{x - k * 0.6} {y + k}Z" />
+  {:else if g === "minus"}
+    <path class="glyph" d="M{x - k} {y}L{x + k} {y}" />
+  {:else if g === "plus"}
+    <path class="glyph" d="M{x - k} {y}L{x + k} {y}M{x} {y - k}L{x} {y + k}" />
+  {:else if g === "home"}
+    <path class="glyph" d="M{x - k} {y}L{x} {y - k}L{x + k} {y}M{x - k * 0.62} {y - k * 0.1}L{x - k * 0.62} {y + k * 0.85}L{x + k * 0.62} {y + k * 0.85}L{x + k * 0.62} {y - k * 0.1}" />
+  {:else if g === "capture"}
+    <circle class="glyph solid" cx={x} cy={y} r={k * 0.62} />
   {:else}
-    <g class="btn" class:on={has("share")}>
-      <circle class="part" cx="160" cy="66" r="6.5" />
-      <path class="glyph" d="M156.5 66L163.5 66" />
-    </g>
-    <g class="btn" class:on={has("options")}>
-      <circle class="part" cx="240" cy="66" r="6.5" />
-      <path class="glyph" d="M236.5 66L243.5 66M240 62.5L240 69.5" />
-    </g>
-    <rect class="part" class:on={has("touchpad")} x="157" y="93" width="11" height="11" rx="2.5" />
-    <circle class="part" class:on={has("ps")} cx="233" cy="98.5" r="7" />
-    <circle class="ring" cx="233" cy="98.5" r="3.5" />
-    {#each [0, 1, 2, 3] as i (i)}
-      <rect class="led" class:on={i < proLit} x={183 + i * 8} y="159" width="6" height="2.4" rx="1" />
-    {/each}
+    <text class="letter" {x} {y} font-size={k * 2.1}>{g}</text>
+  {/if}
+{/snippet}
+
+<div class="mirror" aria-hidden="true" style="width:{width}px;aspect-ratio:{ART_W}/{height};--pc:{color};--pc-ink:{ink};--glow:{glow}">
+  {#if art.backLight}
+    <div class="back-light" style={place(art.backLight)}></div>
+  {/if}
+  <img
+    src={art.photo}
+    alt=""
+    draggable="false"
+    style={place([-PHOTO_PAD.x, -PHOTO_PAD.top, ART_W + 2 * PHOTO_PAD.x, art.h + PHOTO_PAD.top + PHOTO_PAD.bottom])}
+  />
+  {#if art.light}
+    <div class="light" style="{place(art.light.box)};-webkit-mask-image:url({art.light.map});mask-image:url({art.light.map})"></div>
+    <img class="core" src={art.light.core} alt="" draggable="false" style="{place(art.light.box)};opacity:{(lit * 0.5).toFixed(2)}" />
   {/if}
 
-  {#each dpadArms as [b, points] (b)}
-    <polygon class="part" class:on={has(b)} {points} />
-  {/each}
+  <!-- The stick caps are pictures of their own, so they can move. -->
+  <div class="cap" class:on={has("l3")} style="{place(art.sticks[0].box)};transform:translate({pct(lx, art.sticks[0].box[2])},{pct(ly, art.sticks[0].box[3])})">
+    <img src={art.sticks[0].src} alt="" draggable="false" />
+  </div>
+  <div class="cap" class:on={has("r3")} style="{place(art.sticks[1].box)};transform:translate({pct(rx, art.sticks[1].box[2])},{pct(ry, art.sticks[1].box[3])})">
+    <img src={art.sticks[1].src} alt="" draggable="false" />
+  </div>
 
-  {#each FACE as f (f.b)}
-    {@const x = face.x + f.dx}
-    {@const y = face.y + f.dy}
-    <g class="btn" class:on={has(f.b)}>
-      <circle class="part" cx={x} cy={y} r="9.5" />
-      {#if !ps}
-        <text class="letter" {x} {y}>{f.letter}</text>
-      {:else if f.b === "triangle"}
-        <path class="glyph" d="M{x} {y - 4.6}L{x + 4.6} {y + 3.4}L{x - 4.6} {y + 3.4}Z" />
-      {:else if f.b === "circle"}
-        <circle class="glyph" cx={x} cy={y} r="4.3" />
-      {:else if f.b === "cross"}
-        <path class="glyph" d="M{x - 3.6} {y - 3.6}L{x + 3.6} {y + 3.6}M{x + 3.6} {y - 3.6}L{x - 3.6} {y + 3.6}" />
-      {:else}
-        <rect class="glyph" x={x - 3.7} y={y - 3.7} width="7.4" height="7.4" />
+  <svg class="live" viewBox="0 0 {ART_W} {height}">
+    {#if hud}
+      <defs>
+        <clipPath id="{uid}-l2"><path d={frame(art.l2)} /></clipPath>
+        <clipPath id="{uid}-r2"><path d={frame(art.r2)} /></clipPath>
+      </defs>
+    {/if}
+    <g transform="translate(0 {oy})">
+      {#if hud}
+        <!-- Triggers fill with the analog value. -->
+        <path class="frame" d={frame(art.l2)} />
+        {#if l2 > 0}<rect class="fill" clip-path="url(#{uid}-l2)" x={art.l2[0] - GAUGE_LEAN} y={art.l2[1]} width={l2} height={GAUGE_H} />{/if}
+        <text class="tl" x={art.l2[0] - GAUGE_LEAN - 18} y={art.l2[1] + GAUGE_H - 13} text-anchor="end">{ps ? "L2" : "ZL"}</text>
+        <path class="frame" d={frame(art.r2)} />
+        {#if r2 > 0}<rect class="fill" clip-path="url(#{uid}-r2)" x={art.r2[0] + GAUGE_W - r2} y={art.r2[1]} width={r2} height={GAUGE_H} />{/if}
+        <text class="tl" x={art.r2[0] + GAUGE_W + 18} y={art.r2[1] + GAUGE_H - 13}>{ps ? "R2" : "ZR"}</text>
+
+        <path class="shoulder" class:on={has("l1")} d={art.l1} />
+        <path class="shoulder" class:on={has("r1")} d={art.r1} />
       {/if}
-    </g>
-  {/each}
 
-  {#each [{ s: lstick, b: "l3", x: input?.lx, y: input?.ly }, { s: rstick, b: "r3", x: input?.rx, y: input?.ry }] as st (st.b)}
-    <g class="stick" class:on={has(st.b)}>
-      <circle class="well" cx={st.s.x} cy={st.s.y} r="21" />
-      <circle class="part cap" cx={st.s.x + off(st.x)} cy={st.s.y + off(st.y)} r="13" />
-      <circle class="ring" cx={st.s.x + off(st.x)} cy={st.s.y + off(st.y)} r="7.5" />
+      {#if art.touchpad}
+        <path class="pad" class:on={has("touchpad")} d={art.touchpad.d} />
+        {#each fingers as f, i (i)}
+          <circle class="finger" cx={f[0]} cy={f[1]} r="24" />
+        {/each}
+      {/if}
+
+      {#each art.leds.at as at, i (i)}
+        {#if lights[i]}
+          <ellipse class="led-halo" cx={at[0]} cy={at[1]} rx={art.leds.size[0] * 2} ry={art.leds.size[1] * 2.6} fill={art.leds.color} />
+          <ellipse cx={at[0]} cy={at[1]} rx={art.leds.size[0]} ry={art.leds.size[1]} fill={art.leds.color} />
+        {/if}
+      {/each}
+
+      {#each spots as s (s.b)}
+        {@const at = center(s)}
+        <g class="spot" class:on={has(s.b)} class:drawn={s.drawn}>
+          {#if s.e}
+            <ellipse class="hit" cx={s.e[0]} cy={s.e[1]} rx={s.e[2]} ry={s.e[3]} />
+          {:else if s.bar}
+            <rect
+              class="hit"
+              x={s.bar[0] - s.bar[2] / 2}
+              y={s.bar[1] - s.bar[3] / 2}
+              width={s.bar[2]}
+              height={s.bar[3]}
+              rx={Math.min(s.bar[2], s.bar[3]) / 2}
+              transform="rotate({s.bar[4]} {s.bar[0]} {s.bar[1]})"
+            />
+          {:else}
+            <path class="hit" d={s.d} />
+          {/if}
+          {#if s.glyph}
+            {@render glyph(s.glyph, at[0], at[1], s.size ?? 26)}
+          {/if}
+        </g>
+      {/each}
     </g>
-  {/each}
-</svg>
+  </svg>
+</div>
 
 <style>
   .mirror {
+    position: relative;
     display: block;
-    height: auto;
     max-width: 100%;
-    overflow: visible;
-    filter: drop-shadow(0 18px 22px rgba(0, 0, 0, 0.55));
+    user-select: none;
   }
-  .body {
-    stroke: rgba(242, 239, 230, 0.5);
-    stroke-width: 1.6;
+  .mirror > * {
+    position: absolute;
+    pointer-events: none;
   }
-  .part {
-    fill: #1b1b21;
-    stroke: rgba(242, 239, 230, 0.34);
-    stroke-width: 1.3;
-    transition:
-      fill 0.12s ease-out,
-      stroke 0.12s ease-out;
+  .light {
+    background: var(--glow);
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
   }
-  /* Presses show at once; releases fade. */
-  .part.on,
-  .btn.on .part,
-  .stick.on .cap {
-    fill: var(--pc);
-    stroke: var(--pc);
-    filter: drop-shadow(0 0 5px var(--pc));
+  .back-light {
+    background: radial-gradient(ellipse at 50% 100%, var(--glow) 0%, color-mix(in srgb, var(--glow) 45%, transparent) 38%, transparent 72%);
+  }
+  .cap {
+    will-change: transform;
+  }
+  .cap img {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  /* A stick click tints its cap. */
+  .cap::after {
+    content: "";
+    position: absolute;
+    inset: 3%;
+    border-radius: 50%;
+    background: var(--pc);
+    box-shadow: 0 0 10px var(--pc);
+    opacity: 0;
+    transition: opacity 0.14s ease-out;
+  }
+  .cap.on::after {
+    opacity: 0.72;
     transition: none;
   }
-  .paddle {
-    stroke-dasharray: 2.5 2.5;
+  .live {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  /* Presses show at once; releases fade. */
+  .hit {
+    fill: var(--pc);
+    opacity: 0;
+    transition: opacity 0.14s ease-out;
+  }
+  .spot.on .hit {
+    opacity: 1;
+    filter: drop-shadow(0 0 18px var(--pc));
+    transition: none;
+  }
+  .spot.drawn .hit {
+    fill: #17171c;
+    stroke: rgba(242, 239, 230, 0.34);
+    stroke-width: 5;
+    stroke-dasharray: 11 10;
+    opacity: 1;
+  }
+  .spot.drawn.on .hit {
+    fill: var(--pc);
+    stroke: var(--pc);
+  }
+  .glyph,
+  .letter {
+    opacity: 0;
+  }
+  .spot.on .glyph,
+  .spot.on .letter {
+    opacity: 1;
   }
   .glyph {
     fill: none;
-    stroke: rgba(242, 239, 230, 0.55);
-    stroke-width: 1.5;
+    stroke: var(--pc-ink);
+    stroke-width: 9;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .btn.on .glyph {
-    stroke: var(--pc-ink);
+  .glyph.solid {
+    fill: var(--pc-ink);
+    stroke-width: 4;
   }
   .letter {
-    fill: rgba(242, 239, 230, 0.6);
-    font: 700 9px var(--font-mono);
+    fill: var(--pc-ink);
+    font-family: var(--font-display);
+    font-weight: 800;
     text-anchor: middle;
     dominant-baseline: central;
   }
-  .btn.on .letter {
-    fill: var(--pc-ink);
+
+  .pad {
+    fill: var(--pc);
+    fill-opacity: 0.3;
+    stroke: var(--pc);
+    stroke-width: 7;
+    opacity: 0;
+    transition: opacity 0.14s ease-out;
   }
-  .well {
-    fill: #0b0b0e;
-    stroke: rgba(242, 239, 230, 0.2);
-    stroke-width: 1.2;
+  .pad.on {
+    opacity: 1;
+    transition: none;
   }
-  .ring {
-    fill: none;
-    stroke: rgba(242, 239, 230, 0.13);
-    stroke-width: 1;
-    pointer-events: none;
+  .finger {
+    fill: var(--pc);
+    stroke: rgba(255, 255, 255, 0.85);
+    stroke-width: 5;
   }
-  .stick.on .ring {
-    stroke: color-mix(in srgb, var(--pc-ink) 35%, transparent);
+  .led-halo {
+    opacity: 0.22;
   }
+
   .shoulder {
     fill: none;
-    stroke: rgba(242, 239, 230, 0.2);
-    stroke-width: 6;
+    stroke: rgba(242, 239, 230, 0.17);
+    stroke-width: 16;
     stroke-linecap: round;
-    transition: stroke 0.12s ease-out;
+    transition: stroke 0.14s ease-out;
   }
   .shoulder.on {
     stroke: var(--pc);
-    filter: drop-shadow(0 0 5px var(--pc));
+    filter: drop-shadow(0 0 20px var(--pc));
     transition: none;
   }
   .frame {
-    fill: #111115;
+    fill: rgba(17, 17, 21, 0.9);
     stroke: rgba(242, 239, 230, 0.28);
-    stroke-width: 1.2;
+    stroke-width: 5;
   }
   .fill {
     fill: var(--pc);
   }
   .tl {
     fill: var(--text-3);
-    font: 500 9px var(--font-mono);
-  }
-  .lightbar-base {
-    fill: none;
-    stroke: rgba(242, 239, 230, 0.1);
-    stroke-width: 4;
-    stroke-linecap: round;
-  }
-  .lightbar {
-    fill: none;
-    stroke: var(--glow);
-    stroke-width: 3.5;
-    stroke-linecap: round;
-    filter: drop-shadow(0 0 4px var(--glow)) drop-shadow(0 0 10px var(--glow));
-  }
-  .finger {
-    fill: var(--pc);
-    filter: drop-shadow(0 0 6px var(--pc));
-  }
-  .led {
-    fill: rgba(242, 239, 230, 0.16);
-  }
-  .led.on {
-    fill: #fff;
-    filter: drop-shadow(0 0 3px #fff);
+    font: 500 36px var(--font-mono);
   }
 </style>

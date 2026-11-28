@@ -45,6 +45,11 @@ const SWITCH_STEP_TRIES: u32 = 3;
 const SWITCH_RUMBLE_REFRESH: Duration = Duration::from_millis(30);
 /// Writer wake-up interval when there is nothing to refresh.
 const WRITER_IDLE: Duration = Duration::from_millis(500);
+/// An output report the controller refused (it can be busy, mostly over
+/// Bluetooth) is sent again this many times, this far apart. Without that, a
+/// color set once (steady lighting) would never arrive.
+const WRITE_RETRIES: u32 = 3;
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(40);
 
 /// Receives every parsed input report, on the input thread.
 ///
@@ -120,21 +125,71 @@ impl ControllerShared {
     }
 }
 
+/// An output report that could not be written, kept to be sent again.
+#[derive(Default)]
+struct Retry {
+    failed: Option<(OutputState, u32)>,
+}
+
+impl Retry {
+    fn is_pending(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// What to write now: `fresh` output if there is some (it replaces the
+    /// failed report but keeps its one-shot requests, which were never
+    /// delivered), else the failed report.
+    fn next(&mut self, fresh: Option<OutputState>) -> Option<OutputState> {
+        let failed = self.failed.take();
+        match (fresh, failed) {
+            (Some(mut out), Some((old, _))) => {
+                out.release_startup_light |= old.release_startup_light;
+                out.power_off |= old.power_off;
+                self.failed = Some((out, WRITE_RETRIES));
+                Some(out)
+            }
+            (Some(out), None) => {
+                self.failed = Some((out, WRITE_RETRIES));
+                Some(out)
+            }
+            (None, Some((old, left))) => {
+                self.failed = Some((old, left));
+                Some(old)
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Records the result of writing what [`Retry::next`] returned.
+    fn done(&mut self, written: bool) {
+        self.failed = match self.failed.take() {
+            Some((out, left)) if !written && left > 0 => Some((out, left - 1)),
+            _ => None,
+        };
+    }
+}
+
 /// A running controller. Dropping it stops its threads.
 pub struct ControllerHandle {
     shared: Arc<ControllerShared>,
     threads: Vec<JoinHandle<()>>,
 }
 
+/// A controller that was opened and configured, and answers, but has no
+/// threads yet. Opening is the part that can fail (and take a while); what
+/// the controller drives (its [`InputSink`], typically a virtual controller)
+/// only needs to exist once this succeeded.
+pub struct OpenedController {
+    info: DeviceInfo,
+    calibration: Calibration,
+    reader: Box<dyn HidDevice>,
+    writer: Option<Box<dyn HidDevice>>,
+}
+
 impl ControllerHandle {
-    /// Opens the device, reads its calibration (which also switches Bluetooth
-    /// controllers to full reports), and starts its threads.
-    pub fn start(
-        backend: &mut dyn HidBackend,
-        info: DeviceInfo,
-        sink: Box<dyn InputSink>,
-        initial_output: OutputState,
-    ) -> HidResult<ControllerHandle> {
+    /// Opens the device and reads its calibration (which also switches
+    /// Bluetooth controllers to full reports).
+    pub fn open(backend: &mut dyn HidBackend, info: DeviceInfo) -> HidResult<OpenedController> {
         let mut reader = backend.open(&info)?;
         let calibration = if info.model.is_switch() {
             switch_setup(reader.as_mut(), &info)?
@@ -151,7 +206,38 @@ impl ControllerHandle {
         }
         let calibration = calibration.unwrap_or_default();
         let writer = backend.open(&info).ok();
+        Ok(OpenedController {
+            info,
+            calibration,
+            reader,
+            writer,
+        })
+    }
 
+    /// Opens the device and starts its threads.
+    pub fn start(
+        backend: &mut dyn HidBackend,
+        info: DeviceInfo,
+        sink: Box<dyn InputSink>,
+        initial_output: OutputState,
+    ) -> HidResult<ControllerHandle> {
+        Self::open(backend, info)?.start(sink, initial_output)
+    }
+}
+
+impl OpenedController {
+    /// Starts the input and output threads.
+    pub fn start(
+        self,
+        sink: Box<dyn InputSink>,
+        initial_output: OutputState,
+    ) -> HidResult<ControllerHandle> {
+        let OpenedController {
+            info,
+            calibration,
+            reader,
+            writer,
+        } = self;
         let shared = Arc::new(ControllerShared {
             info,
             calibration,
@@ -195,7 +281,9 @@ impl ControllerHandle {
         }
         Ok(ControllerHandle { shared, threads })
     }
+}
 
+impl ControllerHandle {
     pub fn shared(&self) -> &Arc<ControllerShared> {
         &self.shared
     }
@@ -305,17 +393,19 @@ fn input_loop(
     let mut state = ControllerState::default();
     let mut buf = [0u8; READ_BUF_LEN];
     let mut last_report = Instant::now();
+    let mut retry = Retry::default();
 
     while !shared.stop.load(Ordering::Acquire) {
         if inline_writes {
             // Only reached when no separate writer handle could be opened.
-            let pending = match shared.output.try_lock() {
+            let fresh = match shared.output.try_lock() {
                 Ok(mut slot) => ControllerShared::take_output(&mut slot),
                 Err(_) => None,
             };
-            if let Some(out) = pending {
-                if let Err(HidError::Disconnected) = dev.write(builder.build(&out)) {
-                    break;
+            if let Some(out) = retry.next(fresh) {
+                match dev.write(builder.build(&out)) {
+                    Err(HidError::Disconnected) => break,
+                    result => retry.done(result.is_ok()),
                 }
             }
         }
@@ -357,16 +447,20 @@ fn input_loop(
 fn writer_loop(shared: Arc<ControllerShared>, mut dev: Box<dyn HidDevice>) {
     let mut builder = OutputBuilder::new(shared.info.model, shared.info.transport);
     let refresh_rumble = shared.info.model.is_switch();
+    // Last report the controller accepted.
     let mut last: Option<OutputState> = None;
+    let mut retry = Retry::default();
     loop {
         let rumbling =
             refresh_rumble && last.is_some_and(|o| o.rumble_strong != 0 || o.rumble_weak != 0);
-        let wait = if rumbling {
+        let wait = if retry.is_pending() {
+            WRITE_RETRY_DELAY
+        } else if rumbling {
             SWITCH_RUMBLE_REFRESH
         } else {
             WRITER_IDLE
         };
-        let out = {
+        let fresh = {
             let slot = shared.output.lock().unwrap();
             let mut slot = shared
                 .output_changed
@@ -378,18 +472,26 @@ fn writer_loop(shared: Arc<ControllerShared>, mut dev: Box<dyn HidDevice>) {
             if shared.stop.load(Ordering::Acquire) {
                 return;
             }
-            match ControllerShared::take_output(&mut slot) {
-                Some(out) => out,
-                None if rumbling => match last {
-                    Some(out) => out,
-                    None => continue,
-                },
-                None => continue,
-            }
+            ControllerShared::take_output(&mut slot)
         };
-        last = Some(out);
-        if let Err(HidError::Disconnected) = dev.write(builder.build(&out)) {
-            return;
+        let out = match retry.next(fresh) {
+            Some(out) => out,
+            // Nothing new: keep the Switch controller's rumble going.
+            None if rumbling => match last {
+                Some(out) => out,
+                None => continue,
+            },
+            None => continue,
+        };
+        match dev.write(builder.build(&out)) {
+            Err(HidError::Disconnected) => return,
+            result => {
+                let written = result.is_ok();
+                if written {
+                    last = Some(out);
+                }
+                retry.done(written);
+            }
         }
     }
 }

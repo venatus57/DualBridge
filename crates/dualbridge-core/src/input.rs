@@ -197,19 +197,27 @@ fn parse_ds4_full(d: &[u8], s: &mut ControllerState) {
     let cable = status & 0x10 != 0;
     s.headphones = status & 0x20 != 0;
     s.battery = if cable {
-        // While on a cable the level goes 0..=11, 11 meaning fully charged.
-        if level >= 11 {
-            Battery {
+        match level {
+            // Charging: the level in tenths.
+            0..=10 => Battery {
+                percent: level * 10,
+                charging: Charging::Charging,
+                cable,
+            },
+            // The controller stopped charging because of a fault (voltage
+            // or temperature). The level is not reported then: keep the
+            // last one.
+            14 | 15 => Battery {
+                percent: s.battery.percent,
+                charging: Charging::Error,
+                cable,
+            },
+            // 11: fully charged.
+            _ => Battery {
                 percent: 100,
                 charging: Charging::Full,
                 cable,
-            }
-        } else {
-            Battery {
-                percent: (level * 10).min(100),
-                charging: Charging::Charging,
-                cable,
-            }
+            },
         }
     } else {
         Battery {
@@ -296,6 +304,31 @@ mod tests {
             p.parse(&[0x31; 78], &mut s),
             Err(ParseError::UnknownReport(0x31))
         );
+    }
+
+    #[test]
+    fn ds4_battery_states() {
+        let p = InputParser::new(Model::DualShock4, Transport::Usb);
+        let mut s = ControllerState::default();
+        let mut battery = |status: u8| {
+            let mut r = [0u8; 64];
+            r[0] = REPORT_BASIC;
+            r[30] = status;
+            p.parse(&r, &mut s).unwrap();
+            (s.battery.percent, s.battery.charging, s.battery.cable)
+        };
+        // On battery: the middle of each tenth, 100 % at the top.
+        assert_eq!(battery(0x00), (5, Charging::Discharging, false));
+        assert_eq!(battery(0x07), (75, Charging::Discharging, false));
+        assert_eq!(battery(0x0A), (100, Charging::Discharging, false));
+        // On a cable: charging, then full.
+        assert_eq!(battery(0x13), (30, Charging::Charging, true));
+        assert_eq!(battery(0x1A), (100, Charging::Charging, true));
+        assert_eq!(battery(0x1B), (100, Charging::Full, true));
+        // A charging fault is not "full": it keeps the last known level.
+        assert_eq!(battery(0x14), (40, Charging::Charging, true));
+        assert_eq!(battery(0x1E), (40, Charging::Error, true));
+        assert_eq!(battery(0x1F), (40, Charging::Error, true));
     }
 
     #[test]

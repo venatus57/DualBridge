@@ -58,7 +58,7 @@ Layout:
 | `crates/dualbridge-core` | Controller protocols, lighting engine, mapping, profiles. No OS dependencies. |
 | `crates/dualbridge-hid` | Device discovery, hotplug, per-controller input/output threads, mock backend |
 | `crates/dualbridge-virtual` | Virtual Xbox controller (ViGEmBus), HidHide, mock backend |
-| `app/src-tauri` | Tauri 2 desktop app: engine thread, commands, tray, NSIS installer hooks |
+| `app/src-tauri` | Tauri 2 desktop app: engine threads (hotplug, lighting and UI snapshots), commands, tray, NSIS installer hooks |
 | `app/ui` | Svelte + TypeScript interface (French and English) |
 
 ## Contributing
@@ -68,6 +68,8 @@ Issues and pull requests are welcome. Since the maintainers can't test every con
 ## License
 
 [GPL-3.0](LICENSE)
+
+The controller photos shown in the app come from Wikimedia Commons and keep their own licenses: the DualSense by Chris Woodrich (CC BY-SA 4.0), the DualShock 4 and the Pro Controller by Evan-Amos (public domain). See [`app/ui/src/assets/controllers/CREDITS.md`](app/ui/src/assets/controllers/CREDITS.md).
 
 ---
 

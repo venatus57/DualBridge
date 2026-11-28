@@ -408,6 +408,10 @@ option {
   max-width: 1320px;
   margin: 0 auto;
   padding: 30px 36px 44px;
+  /* The blocks slide in from the right: without this, the room they needed
+     on the way stays counted as scrollable width once they have arrived. */
+  overflow-x: clip;
+  overflow-clip-margin: 60px;
 }
 
 /* Page entrance: blocks slide in from the side, slanted, one after another. */

@@ -231,6 +231,7 @@
           light={previewColor}
           leds={previewLeds}
           width={300}
+          hud={false}
         />
         <div class="floor"></div>
       </div>
@@ -453,7 +454,7 @@
   /* Preview stage. */
   .preview {
     position: sticky;
-    top: 16px;
+    top: calc(var(--sticky-top, 0px) + 16px);
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -478,6 +479,8 @@
     position: relative;
     height: 250px;
     display: grid;
+    /* A definite column, so the controller shrinks with a narrow card. */
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     margin: 0 -18px;
   }
@@ -492,6 +495,7 @@
   }
   .stage :global(.mirror) {
     position: relative;
+    max-width: calc(100% - 28px);
   }
   .floor {
     position: absolute;
@@ -657,7 +661,18 @@
   .led.on::before {
     box-shadow: 0 0 12px rgba(255, 255, 255, 0.8);
   }
+  /* Smaller windows keep the preview next to the settings, just narrower,
+     so the effect of a change stays in view. */
   @media (max-width: 1000px) {
+    .layout {
+      grid-template-columns: 250px 1fr;
+      gap: 14px;
+    }
+    .stage {
+      height: 190px;
+    }
+  }
+  @media (max-width: 760px) {
     .layout {
       grid-template-columns: 1fr;
     }

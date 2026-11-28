@@ -24,6 +24,15 @@
     }
   }
 
+  // While a driver is missing, look again every few seconds: its line turns
+  // green by itself once the installer is done.
+  $effect(() => {
+    if (o?.platform !== "windows") return;
+    if (o.virtual_status === "ready" && o.hidhide_installed) return;
+    const id = setInterval(() => refreshOverview().catch(() => {}), 3000);
+    return () => clearInterval(id);
+  });
+
   const REPO = "https://github.com/venatus57/DualBridge";
 </script>
 
@@ -130,6 +139,7 @@
           <span class="badge">{t("settings.version", { v: o?.version ?? "" })}</span>
         </div>
         <p class="muted small">{t("settings.license")}</p>
+        <p class="muted small">{t("settings.photos")}</p>
         <Toggle label={t("settings.checkUpdates")} checked={s.check_updates} onchange={(v) => change(api.setPreferences({ check_updates: v }))} />
         <div class="row wrap">
           <button onclick={() => api.openUrl(REPO)}><Icon name="link" size={14} /> {t("settings.github")}</button>

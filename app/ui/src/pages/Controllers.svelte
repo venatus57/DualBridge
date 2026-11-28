@@ -42,7 +42,7 @@
         <span class="ring r2"></span>
         <span class="ring r3"></span>
         <div class="float">
-          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={270} />
+          <ControllerMirror model="dual_sense" color="#d9ff3d" light="#d9ff3d" leds={0b00100} width={270} hud={false} />
         </div>
       </div>
       <div class="steps">

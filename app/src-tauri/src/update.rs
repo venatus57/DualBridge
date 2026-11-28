@@ -172,14 +172,16 @@ pub fn download(asset: &Asset, mut progress: impl FnMut(u8)) -> Result<PathBuf, 
     Ok(path)
 }
 
+/// Error returned by [`launch`] when the user answers "No" to the Windows
+/// administrator prompt. The UI shows its own message for it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const DECLINED: &str = "declined";
+
 /// Starts the downloaded installer (Windows) or opens the disk image (macOS).
 pub fn launch(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        windows_impl::start_installer(path)
     }
     #[cfg(target_os = "macos")]
     {
@@ -193,6 +195,53 @@ pub fn launch(path: &std::path::Path) -> Result<(), String> {
     {
         let _ = path;
         Err("automatic updates are not available on this platform".into())
+    }
+}
+
+/// Switches understood by the installer (Tauri's NSIS template): `/P` shows
+/// only a progress bar, `/R` starts DualBridge again when it is done, and
+/// `/UPDATE` skips the "already installed" questions.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const INSTALLER_ARGS: &str = "/P /R /UPDATE";
+
+#[cfg(target_os = "windows")]
+mod windows_impl {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_CANCELLED};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Starts the installer through the shell. It installs for every user,
+    /// so it needs administrator rights: a plain process start is refused
+    /// by Windows (error 740), while the shell shows the UAC prompt.
+    pub fn start_installer(path: &std::path::Path) -> Result<(), String> {
+        let file = wide(path.as_os_str());
+        let verb = wide("open".as_ref());
+        let params = wide(super::INSTALLER_ARGS.as_ref());
+        // SAFETY: the info struct is zero-initialized (valid for this plain
+        // C struct) and every pointer we set outlives the call.
+        unsafe {
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.lpVerb = verb.as_ptr();
+            info.lpFile = file.as_ptr();
+            info.lpParameters = params.as_ptr();
+            info.nShow = SW_SHOWNORMAL;
+            if ShellExecuteExW(&mut info) == 0 {
+                let code = GetLastError();
+                return Err(if code == ERROR_CANCELLED {
+                    super::DECLINED.into()
+                } else {
+                    format!("could not start the installer (Windows error {code})")
+                });
+            }
+        }
+        Ok(())
     }
 }
 

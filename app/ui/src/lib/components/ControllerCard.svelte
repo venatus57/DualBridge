@@ -36,8 +36,25 @@
   );
   const leds = $derived(ledPattern(lightingOf(c, app.settings), c.slot, battery.percent));
   const ms = (ns: number) => (ns / 1e6).toFixed(ns < 1e6 ? 3 : 2);
+
+  // The latency readout is refreshed twice a second: the average moves with
+  // every report, and digits changing 60 times a second can't be read.
+  let latency = $state({ avg: 0, max: 0 });
+  const readLatency = () => (latency = untrack(() => ({ avg: c.latency.avg_ns, max: c.latency.max_ns })));
+  $effect(() => {
+    readLatency();
+    const timer = setInterval(readLatency, 500);
+    return () => clearInterval(timer);
+  });
+
+  async function resetLatency() {
+    await api.resetLatency(c.slot);
+    latency = { ...latency, max: 0 };
+  }
   const gameProfile = $derived(app.overview?.active_game_profile ?? null);
   const wired = $derived(c.transport === "usb");
+  // Slots stay packed: the last player has nobody to swap places with.
+  const isLast = $derived(c.slot >= app.controllers.length);
 
   // Clicking this player in the lobby strip scrolls here and flashes the card.
   // Only `app.spotlight` is tracked: `c` changes with every input update.
@@ -71,8 +88,15 @@
   }
 
   async function commitRename() {
+    // Enter and the blur that follows both end up here: once is enough.
+    if (!renaming) return;
     renaming = false;
-    await change(api.renameController(c.identity, newName));
+    if (newName.trim() !== c.name) await change(api.renameController(c.identity, newName));
+  }
+
+  function renameKey(e: KeyboardEvent) {
+    if (e.key === "Enter") commitRename();
+    else if (e.key === "Escape") renaming = false;
   }
 </script>
 
@@ -86,8 +110,9 @@
           type="text"
           bind:value={newName}
           autofocus
+          maxlength="40"
           onblur={commitRename}
-          onkeydown={(e) => e.key === "Enter" && commitRename()}
+          onkeydown={renameKey}
         />
       {:else}
         <h2>
@@ -115,7 +140,7 @@
       <button class="icon ghost" disabled={c.slot <= 1} onclick={() => api.swapSlots(c.slot, c.slot - 1)} title={t("controller.moveLeft")} aria-label={t("controller.moveLeft")}>
         <Icon name="left" size={16} />
       </button>
-      <button class="icon ghost" disabled={c.slot >= 8} onclick={() => api.swapSlots(c.slot, c.slot + 1)} title={t("controller.moveRight")} aria-label={t("controller.moveRight")}>
+      <button class="icon ghost" disabled={isLast} onclick={() => api.swapSlots(c.slot, c.slot + 1)} title={t("controller.moveRight")} aria-label={t("controller.moveRight")}>
         <Icon name="right" size={16} />
       </button>
     </div>
@@ -182,10 +207,10 @@
       <span class="status off"><i></i>{t("controller.virtual.off")}</span>
     {/if}
     <div class="spacer"></div>
-    <span class="latency" title={t("controller.latency.hint")}>
+    <button class="latency ghost" title={t("controller.latency.hint")} onclick={resetLatency}>
       <span class="tag">{t("controller.latency")}</span>
-      <b class="num">{ms(c.latency.avg_ns)}</b><span class="num dim">/ {ms(c.latency.max_ns)} ms</span>
-    </span>
+      <b class="num">{ms(latency.avg)}</b><span class="num dim">/ {ms(latency.max)} ms</span>
+    </button>
   </footer>
 </article>
 
@@ -305,6 +330,9 @@
     flex: 1;
     height: 12px;
     overflow: hidden;
+    /* Clips exactly: on a slanted box, `overflow` alone lets a hairline of
+       the fill's color show under the bar at 100 % display scaling. */
+    clip-path: inset(0);
     transform: skewX(var(--skew));
     background: var(--ink-3);
   }
@@ -324,9 +352,16 @@
       width 0.6s var(--ease-out),
       background-color 0.3s;
   }
+  /* A sheen sweeps the bar while charging. It moves with a transform, which
+     the compositor animates without repainting anything. */
   .hp.charging .hp-fill {
-    background-image: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, 0.6) 50%, transparent 65%);
-    background-size: 220% 100%;
+    overflow: hidden;
+  }
+  .hp.charging .hp-fill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.6) 50%, transparent 70%);
     animation: sheen 1.8s linear infinite;
   }
   .hp.bad:not(.charging) .hp-fill {
@@ -361,10 +396,10 @@
   }
   @keyframes sheen {
     from {
-      background-position: 120% 0;
+      transform: translateX(-100%);
     }
     to {
-      background-position: -120% 0;
+      transform: translateX(100%);
     }
   }
   @keyframes low {
@@ -379,7 +414,8 @@
     display: grid;
     place-items: center;
     margin: 0 -22px;
-    padding: 14px 22px 8px;
+    /* Room below for the controller's shadow. */
+    padding: 12px 22px 22px;
     overflow: hidden;
     background:
       radial-gradient(55% 75% at 50% 50%, color-mix(in srgb, var(--pc) 15%, transparent), transparent 72%),
@@ -474,6 +510,11 @@
     display: inline-flex;
     align-items: baseline;
     gap: 7px;
+    margin: -4px -8px;
+    padding: 4px 8px;
+    font-size: inherit;
+    font-weight: inherit;
+    color: inherit;
   }
   .latency b {
     color: var(--text);
