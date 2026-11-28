@@ -1,4 +1,7 @@
 //! Commands the UI can invoke.
+//!
+//! Every command runs off the main thread (`async`): some wait for the
+//! engine, and the window must stay responsive meanwhile.
 
 use std::sync::Arc;
 
@@ -41,7 +44,7 @@ fn platform() -> &'static str {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_overview(engine: EngineState) -> Overview {
     Overview {
         settings: engine.settings(),
@@ -57,7 +60,7 @@ pub fn get_overview(engine: EngineState) -> Overview {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_profile(
     engine: EngineState,
     profile: Profile,
@@ -67,13 +70,13 @@ pub fn save_profile(
     Ok(engine.settings())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_profile(engine: EngineState, name: String) -> Result<Settings, String> {
     engine.update_settings(|s| s.delete_profile(&name))?;
     Ok(engine.settings())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn assign_profile(
     engine: EngineState,
     identity: String,
@@ -89,7 +92,7 @@ pub fn assign_profile(
     Ok(engine.settings())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_controller(
     engine: EngineState,
     identity: String,
@@ -109,7 +112,7 @@ pub fn rename_controller(
 
 /// Gives one controller its own lighting, or (with `None`) makes it follow
 /// its profile's lighting again.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_controller_lighting(
     engine: EngineState,
     identity: String,
@@ -125,9 +128,21 @@ pub fn set_controller_lighting(
     Ok(engine.settings())
 }
 
+/// For fields where `null` is a value: a missing field stays `None` (leave
+/// unchanged) and an explicit `null` becomes `Some(None)`.
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Plain app preferences. Omitted fields are left unchanged.
 #[derive(Debug, Default, Deserialize)]
 pub struct PreferencesPatch {
+    /// `null` follows the system language.
+    #[serde(default, deserialize_with = "nullable")]
     pub language: Option<Option<String>>,
     pub first_run_done: Option<bool>,
     pub minimize_to_tray: Option<bool>,
@@ -139,7 +154,7 @@ pub struct PreferencesPatch {
     pub check_updates: Option<bool>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_preferences(engine: EngineState, patch: PreferencesPatch) -> Result<Settings, String> {
     engine.update_settings(|s| {
         if let Some(v) = patch.language {
@@ -176,23 +191,41 @@ pub fn set_preferences(engine: EngineState, patch: PreferencesPatch) -> Result<S
 
 /// Hides the connected controllers from games now (asks for administrator
 /// permission if needed).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn hide_controllers_now(engine: EngineState) {
     engine.hide_connected(true);
 }
 
-#[tauri::command]
+/// The page became visible or hidden (minimized, covered, in the tray).
+/// Live snapshots are only sent while someone can see them.
+#[tauri::command(async)]
+pub fn set_ui_visible(engine: EngineState, visible: bool) {
+    engine.set_page_visible(visible);
+}
+
+/// Translates the tray menu (the UI knows the language).
+#[tauri::command(async)]
+pub fn set_tray_labels(
+    tray: State<crate::TrayItems>,
+    show: String,
+    power_off: String,
+    quit: String,
+) {
+    tray.set_labels(&show, &power_off, &quit);
+}
+
+#[tauri::command(async)]
 pub fn swap_slots(engine: EngineState, a: u8, b: u8) -> bool {
     engine.swap_slots(a, b)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn identify_controller(engine: EngineState, slot: u8) -> bool {
     engine.identify(slot)
 }
 
 /// Switches a wireless controller off.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn power_off_controller(
     engine: EngineState,
     slot: u8,
@@ -236,19 +269,19 @@ pub async fn install_update(app: AppHandle, update: UpdateInfo) -> Result<(), St
 }
 
 /// Switches every wireless controller off; returns how many.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn power_off_all(engine: EngineState) -> usize {
     engine.power_off_all()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reset_latency(engine: EngineState, slot: u8) {
     engine.reset_latency(slot)
 }
 
 /// Renders a lighting configuration over time, for the live preview.
 /// Returns one `#RRGGBB` color per frame.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_lighting(
     lighting: LightingConfig,
     slot: u8,
@@ -281,7 +314,7 @@ pub struct DriverStatus {
     pub hidhide_installed: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn driver_status(engine: EngineState) -> DriverStatus {
     DriverStatus {
         virtual_status: engine.virtual_status(),
@@ -291,7 +324,7 @@ pub fn driver_status(engine: EngineState) -> DriverStatus {
 
 /// Starts a bundled driver installer (`vigembus` or `hidhide`) if present,
 /// otherwise opens its download page.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_driver(app: AppHandle, driver: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let (file, url) = match driver.as_str() {
@@ -325,6 +358,20 @@ mod tests {
     use super::*;
     use dualbridge_core::lighting::Effect;
     use dualbridge_core::Rgb;
+
+    #[test]
+    fn language_can_be_set_back_to_automatic() {
+        let patch = |json: &str| serde_json::from_str::<PreferencesPatch>(json).unwrap();
+        // Not mentioned: left unchanged.
+        assert_eq!(patch("{}").language, None);
+        assert_eq!(patch(r#"{"battery_saver":true}"#).language, None);
+        // `null` is "follow the system", not "unchanged".
+        assert_eq!(patch(r#"{"language":null}"#).language, Some(None));
+        assert_eq!(
+            patch(r#"{"language":"fr"}"#).language,
+            Some(Some("fr".into()))
+        );
+    }
 
     #[test]
     fn preview_frames() {

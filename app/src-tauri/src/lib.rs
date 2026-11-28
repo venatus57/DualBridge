@@ -24,6 +24,25 @@ fn show_main_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+    if let Some(engine) = app.try_state::<Arc<Engine>>() {
+        engine.set_window_shown(true);
+    }
+}
+
+/// The tray menu's items, kept so the UI can translate them (it knows the
+/// language; they start in English).
+pub struct TrayItems {
+    show: MenuItem<tauri::Wry>,
+    power_off: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+impl TrayItems {
+    pub fn set_labels(&self, show: &str, power_off: &str, quit: &str) {
+        let _ = self.show.set_text(show);
+        let _ = self.power_off.set_text(power_off);
+        let _ = self.quit.set_text(quit);
+    }
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -37,6 +56,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     )?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &off, &quit])?;
+    app.manage(TrayItems {
+        show,
+        power_off: off,
+        quit,
+    });
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("DualBridge")
         .menu(&menu)
@@ -44,8 +68,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
             "power_off" => {
+                // Dropping Bluetooth links can take a moment: not on the
+                // main thread, which runs the window.
                 if let Some(engine) = app.try_state::<Arc<Engine>>() {
-                    engine.power_off_all();
+                    let engine = engine.inner().clone();
+                    std::thread::spawn(move || engine.power_off_all());
                 }
             }
             "quit" => {
@@ -126,21 +153,34 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                let to_tray = app
-                    .try_state::<Arc<Engine>>()
-                    .is_some_and(|e| e.settings().minimize_to_tray);
-                if to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else if let Some(engine) = app.try_state::<Arc<Engine>>() {
-                    engine.shutdown();
+            let Some(engine) = window.app_handle().try_state::<Arc<Engine>>() else {
+                return;
+            };
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if engine.settings().minimize_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        engine.set_window_shown(false);
+                    } else {
+                        engine.shutdown();
+                    }
                 }
+                // The engine only sends live snapshots to a window that is
+                // on screen: follow it being minimized and restored.
+                WindowEvent::Focused(true) => engine.set_window_shown(true),
+                WindowEvent::Resized(_) => {
+                    let shown = window.is_visible().unwrap_or(true)
+                        && !window.is_minimized().unwrap_or(false);
+                    engine.set_window_shown(shown);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_overview,
+            commands::set_ui_visible,
+            commands::set_tray_labels,
             commands::save_profile,
             commands::delete_profile,
             commands::assign_profile,

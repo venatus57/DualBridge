@@ -1,10 +1,21 @@
 //! Glue between the controllers, the virtual pads, the lighting engine and
 //! the UI.
 //!
-//! One background thread ("engine") runs at ~30 Hz: it polls for hotplug
-//! once a second, renders lighting, detects the foreground game, and emits a
-//! `controllers` event with a snapshot for the UI. The per-controller input
-//! threads never touch any of this: they only see their own [`PadSink`].
+//! Two background threads do the work that is not latency critical:
+//!
+//! - **Hotplug** (once a second): looks for connected and disconnected
+//!   controllers, opens the new ones, detects the foreground game and
+//!   conflicting programs. Listing and opening devices can take a while (a
+//!   Switch Pro Controller needs a whole setup conversation), so nothing else
+//!   waits for it.
+//! - **Tick**: renders lighting (~30 Hz) and, while the window is on screen,
+//!   emits a `controllers` event with a snapshot for the UI (~60 Hz). It
+//!   never touches the manager: it reads the [`Roster`] published after each
+//!   poll. With the window hidden it sends nothing, and with no controller it
+//!   barely wakes up.
+//!
+//! The per-controller input threads never touch any of this: they only see
+//! their own [`PadSink`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,14 +37,24 @@ use dualbridge_hid::runtime::{ControllerShared, InputSink};
 use dualbridge_hid::{DeviceInfo, HidBackend};
 use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualPad};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::settings::Settings;
 
-const TICK: Duration = Duration::from_millis(33);
+/// How often the UI gets a snapshot while its window is on screen (~60 Hz).
+const UI_FRAME: Duration = Duration::from_micros(16_667);
+/// How often lighting is rendered (~30 Hz).
+const LIGHT_FRAME: Duration = Duration::from_millis(33);
+/// Lighting runs on every other UI frame; this absorbs the timer jitter.
+const LIGHT_SLACK: Duration = Duration::from_millis(4);
+/// Tick interval while no controller is connected.
+const IDLE_FRAME: Duration = Duration::from_millis(250);
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// How often to look for conflicting programs (DS4Windows...).
 const CONFLICTS_EVERY: Duration = Duration::from_secs(5);
+
+/// Connected controllers with their 1-based slots.
+type Roster = Arc<Vec<(u8, Arc<ControllerShared>)>>;
 
 /// The mapping used by an input thread, swappable without blocking it.
 #[derive(Default)]
@@ -117,6 +138,15 @@ impl PsTap {
     }
 }
 
+/// What the input thread tells the engine besides the state snapshot. The
+/// engine only samples the state ~30 times a second, so a short press could
+/// fall between two samples; presses are counted here instead.
+#[derive(Default)]
+struct InputEvents {
+    /// Times the microphone mute button went down.
+    mute_presses: AtomicU32,
+}
+
 /// Runs on the input thread: maps the state and updates the virtual pad.
 struct PadSink {
     cell: Arc<MapperCell>,
@@ -125,6 +155,8 @@ struct PadSink {
     pad: Option<Box<dyn VirtualPad>>,
     last: Option<XInputState>,
     ps: PsTap,
+    events: Arc<InputEvents>,
+    mute_down: bool,
 }
 
 impl InputSink for PadSink {
@@ -136,6 +168,11 @@ impl InputSink for PadSink {
                 self.version = v;
             }
         }
+        let mute = state.buttons.contains(Buttons::MUTE);
+        if mute && !self.mute_down {
+            self.events.mute_presses.fetch_add(1, Ordering::Relaxed);
+        }
+        self.mute_down = mute;
         if let Some(pad) = self.pad.as_mut() {
             let mut state = *state;
             let ps = self
@@ -158,7 +195,9 @@ struct PadLinks {
     virtual_error: Option<String>,
     has_virtual: bool,
     mic_muted: bool,
-    mute_held: bool,
+    events: Arc<InputEvents>,
+    /// Mute presses already taken into account.
+    mute_seen: u32,
     identify_until: Option<Instant>,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
@@ -166,6 +205,10 @@ struct PadLinks {
 
 struct EngineShared {
     settings: Mutex<Settings>,
+    /// Held for a whole settings change (edit a copy, write it to disk,
+    /// publish it), so changes never interleave. Readers only take
+    /// `settings`, which is never held during disk I/O.
+    saving: Mutex<()>,
     pads: Mutex<HashMap<String, PadLinks>>,
     virtual_backend: Mutex<Box<dyn VirtualBackend>>,
     virtual_status: Mutex<BackendStatus>,
@@ -176,6 +219,20 @@ struct EngineShared {
     hiding: Mutex<HidingState>,
     /// Other controller programs running (DS4Windows...).
     conflicts: Mutex<Vec<&'static str>>,
+    /// Connected controllers, republished whenever the manager changes. The
+    /// tick thread and the UI commands read this instead of the manager,
+    /// which stays locked for as long as a hotplug poll takes.
+    roster: Mutex<Roster>,
+    /// Other connections (hidapi paths) of controllers already in use.
+    duplicates: Mutex<Vec<String>>,
+    /// The window is on screen (not hidden in the tray or minimized).
+    window_shown: AtomicBool,
+    /// The page says it is visible.
+    page_visible: AtomicBool,
+    /// Send the UI a snapshot on the next tick, even an empty one.
+    ui_refresh: AtomicBool,
+    /// Set by [`Engine::shutdown`]: the threads stop and nothing reconnects.
+    stopping: AtomicBool,
 }
 
 /// Progress of HidHide changes, which need an elevated helper (UAC prompt).
@@ -306,6 +363,7 @@ impl Engine {
         let settings = Settings::load(&settings_path);
         let shared = Arc::new(EngineShared {
             settings: Mutex::new(settings),
+            saving: Mutex::new(()),
             pads: Mutex::new(HashMap::new()),
             virtual_backend: Mutex::new(virtual_backend),
             virtual_status: Mutex::new(BackendStatus::Unsupported),
@@ -313,6 +371,12 @@ impl Engine {
             conflicts: Mutex::new(Vec::new()),
             hidhide_error: Mutex::new(None),
             hiding: Mutex::new(HidingState::default()),
+            roster: Mutex::new(Roster::default()),
+            duplicates: Mutex::new(Vec::new()),
+            window_shown: AtomicBool::new(false),
+            page_visible: AtomicBool::new(true),
+            ui_refresh: AtomicBool::new(true),
+            stopping: AtomicBool::new(false),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -331,95 +395,202 @@ impl Engine {
         })
     }
 
-    /// Starts the engine thread.
+    /// Starts the hotplug and tick threads.
     pub fn spawn(self: &Arc<Self>, app: AppHandle) {
+        let (engine, handle) = (self.clone(), app.clone());
+        std::thread::Builder::new()
+            .name("dualbridge-hotplug".into())
+            .spawn(move || engine.run_hotplug(&handle))
+            .expect("spawn hotplug thread");
         let engine = self.clone();
         std::thread::Builder::new()
-            .name("dualbridge-engine".into())
-            .spawn(move || engine.run(app))
-            .expect("spawn engine thread");
+            .name("dualbridge-tick".into())
+            .spawn(move || engine.run_ticks(&app))
+            .expect("spawn tick thread");
     }
 
-    fn run(&self, app: AppHandle) {
-        let mut last_poll: Option<Instant> = None;
+    fn stopping(&self) -> bool {
+        self.shared.stopping.load(Ordering::Acquire)
+    }
+
+    fn run_hotplug(&self, app: &AppHandle) {
         let mut last_conflicts: Option<Instant> = None;
-        loop {
+        while !self.stopping() {
             let now = Instant::now();
-            if last_poll.is_none_or(|t| now - t >= POLL_EVERY) {
-                last_poll = Some(now);
-                self.poll_devices(&app);
-                self.check_foreground();
+            let events = self.poll_once();
+            if !events.is_empty() {
+                let _ = app.emit("device-events", &events);
             }
+            self.check_foreground();
             if last_conflicts.is_none_or(|t| now - t >= CONFLICTS_EVERY) {
                 last_conflicts = Some(now);
                 if self.check_conflicts() {
                     let _ = app.emit("conflicts", self.conflicts());
                 }
             }
-            for slot in self.render_lighting(now) {
-                // Idle for too long: switch it off (best effort).
-                let _ = self.power_off(slot);
+            // Backstop for the window events: asked with no lock held, as
+            // the answer comes from the main thread.
+            if let Some(w) = app.get_webview_window("main") {
+                let shown = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+                self.set_window_shown(shown);
             }
-            let _ = app.emit("controllers", self.controllers());
-            std::thread::sleep(TICK.saturating_sub(now.elapsed()));
+            std::thread::sleep(POLL_EVERY.saturating_sub(now.elapsed()));
         }
     }
 
-    fn poll_devices(&self, app: &AppHandle) {
+    fn run_ticks(&self, app: &AppHandle) {
+        let mut last_light: Option<Instant> = None;
+        // The UI's list is not empty: it needs one last (empty) snapshot
+        // when every controller is gone.
+        let mut ui_has_list = false;
+        let mut next = Instant::now();
+        while !self.stopping() {
+            let now = Instant::now();
+            let connected = !self.roster().is_empty();
+            if connected && last_light.is_none_or(|t| now - t + LIGHT_SLACK >= LIGHT_FRAME) {
+                last_light = Some(now);
+                for slot in self.render_lighting(now) {
+                    // Idle for too long: switch it off (best effort).
+                    let _ = self.power_off(slot);
+                }
+            }
+            let ui = self.ui_active();
+            if ui {
+                let refresh = self.shared.ui_refresh.swap(false, Ordering::AcqRel);
+                if connected || ui_has_list || refresh {
+                    let _ = app.emit("controllers", self.controllers());
+                    ui_has_list = connected;
+                }
+            }
+            let frame = match (connected, ui) {
+                (false, _) => IDLE_FRAME,
+                (true, true) => UI_FRAME,
+                (true, false) => LIGHT_FRAME,
+            };
+            // Steady pacing; start over from now after a long stall.
+            next = (next + frame).max(now);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    /// The UI is being looked at: the window is on screen and the page is
+    /// visible. Otherwise no snapshot is sent at all.
+    fn ui_active(&self) -> bool {
+        self.shared.window_shown.load(Ordering::Acquire)
+            && self.shared.page_visible.load(Ordering::Acquire)
+    }
+
+    /// Tells the engine whether the window is on screen (not hidden in the
+    /// tray or minimized).
+    pub fn set_window_shown(&self, shown: bool) {
+        if !self.shared.window_shown.swap(shown, Ordering::AcqRel) && shown {
+            self.shared.ui_refresh.store(true, Ordering::Release);
+        }
+    }
+
+    /// Tells the engine whether the page is visible (reported by the UI).
+    pub fn set_page_visible(&self, visible: bool) {
+        if !self.shared.page_visible.swap(visible, Ordering::AcqRel) && visible {
+            self.shared.ui_refresh.store(true, Ordering::Release);
+        }
+    }
+
+    fn roster(&self) -> Roster {
+        self.shared.roster.lock().unwrap().clone()
+    }
+
+    /// The controller in a 1-based slot.
+    fn controller(&self, slot: u8) -> Option<Arc<ControllerShared>> {
+        self.roster()
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, c)| c.clone())
+    }
+
+    /// Publishes the manager's controllers for the tick thread and the UI.
+    fn publish_roster(&self, manager: &ControllerManager<Box<dyn HidBackend>>) {
+        let list: Vec<_> = manager
+            .controllers()
+            .map(|(slot, c)| (slot, c.clone()))
+            .collect();
+        *self.shared.roster.lock().unwrap() = Arc::new(list);
+        *self.shared.duplicates.lock().unwrap() = manager.duplicate_paths().cloned().collect();
+        self.shared.ui_refresh.store(true, Ordering::Release);
+    }
+
+    /// Looks for connected and disconnected controllers, starts and stops
+    /// them, and returns what changed. Slow when a controller connects: only
+    /// the hotplug thread calls it.
+    fn poll_once(&self) -> Vec<ManagerEvent> {
         let recheck = std::mem::take(&mut self.shared.hiding.lock().unwrap().recheck);
         if recheck {
             self.hide_connected(false);
         }
-        let events = match self.manager.lock().unwrap().poll() {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        if events.is_empty() {
-            return;
-        }
         let exclusive = self.shared.settings.lock().unwrap().exclusive_mode;
-        let manager = self.manager.lock().unwrap();
         let mut to_hide = Vec::new();
-        for event in &events {
-            match event {
-                ManagerEvent::Connected { slot, info } => {
-                    if let (Some(c), Some(links)) = (
-                        manager.get(*slot),
-                        self.shared.pads.lock().unwrap().get(info.identity()),
-                    ) {
-                        let _ = links.rumble.controller.set(c.clone());
+        let events = {
+            let mut manager = self.manager.lock().unwrap();
+            // Checked with the lock held: after a shutdown nothing reconnects.
+            if self.stopping() {
+                return Vec::new();
+            }
+            let events = match manager.poll() {
+                Ok(e) => e,
+                Err(_) => return Vec::new(),
+            };
+            if events.is_empty() {
+                return events;
+            }
+            for event in &events {
+                match event {
+                    ManagerEvent::Connected { slot, info } => {
+                        if let (Some(c), Some(links)) = (
+                            manager.get(*slot),
+                            self.shared.pads.lock().unwrap().get(info.identity()),
+                        ) {
+                            let _ = links.rumble.controller.set(c.clone());
+                        }
+                        if exclusive {
+                            to_hide.push(info.path.clone());
+                        }
                     }
-                    if exclusive {
+                    ManagerEvent::Disconnected { info, .. } => {
+                        // The same controller may be back in this very poll
+                        // (a quick replug, or Windows restarting the device
+                        // once HidHide hid it). Its new links replaced the
+                        // old ones already and must stay.
+                        let back = events.iter().any(|e| {
+                            matches!(e, ManagerEvent::Connected { info: i, .. }
+                                if i.identity() == info.identity())
+                        });
+                        if !back {
+                            self.shared.pads.lock().unwrap().remove(info.identity());
+                        }
+                    }
+                    // A controller's other connection (cable + Bluetooth):
+                    // games must not see it either.
+                    ManagerEvent::Duplicate { info } if exclusive => {
                         to_hide.push(info.path.clone());
                     }
+                    _ => {}
                 }
-                ManagerEvent::Disconnected { info, .. } => {
-                    self.shared.pads.lock().unwrap().remove(info.identity());
-                }
-                // A controller's other connection (cable + Bluetooth): games
-                // must not see it either.
-                ManagerEvent::Duplicate { info } if exclusive => {
-                    to_hide.push(info.path.clone());
-                }
-                _ => {}
             }
-        }
-        drop(manager);
+            self.publish_roster(&manager);
+            events
+        };
         self.change_hiding(to_hide, true, false);
-        let _ = app.emit("device-events", &events);
+        events
     }
 
     /// Hides every connected controller that isn't hidden yet. `force`
     /// prompts even after the user declined earlier (explicit request).
     pub fn hide_connected(&self, force: bool) {
-        let paths: Vec<String> = {
-            let manager = self.manager.lock().unwrap();
-            manager
-                .controllers()
-                .map(|(_, c)| c.info.path.clone())
-                .chain(manager.duplicate_paths().cloned())
-                .collect()
-        };
+        let paths: Vec<String> = self
+            .roster()
+            .iter()
+            .map(|(_, c)| c.info.path.clone())
+            .chain(self.shared.duplicates.lock().unwrap().iter().cloned())
+            .collect();
         self.change_hiding(paths, true, force);
     }
 
@@ -465,15 +636,18 @@ impl Engine {
             };
             let result = crate::elevate::run_hidhide_elevated(&cmds);
             if result.is_ok() {
-                let mut settings = shared.settings.lock().unwrap();
+                let _saving = shared.saving.lock().unwrap();
+                let mut next = shared.settings.lock().unwrap().clone();
                 for p in &paths {
                     if hide {
-                        settings.hidden_devices.insert(p.clone());
+                        next.hidden_devices.insert(p.clone());
                     } else {
-                        settings.hidden_devices.remove(p);
+                        next.hidden_devices.remove(p);
                     }
                 }
-                let _ = settings.save(&settings_path);
+                // HidHide did change, whether or not the file can be saved.
+                let _ = next.save(&settings_path);
+                *shared.settings.lock().unwrap() = next;
             }
             let mut h = shared.hiding.lock().unwrap();
             h.busy = false;
@@ -531,22 +705,24 @@ impl Engine {
     /// delay.
     fn render_lighting(&self, now: Instant) -> Vec<u8> {
         let mut idle = Vec::new();
-        let time_ms = (now - self.started).as_millis() as u64;
-        let manager = self.manager.lock().unwrap();
+        let time_ms = now.saturating_duration_since(self.started).as_millis() as u64;
+        let roster = self.roster();
         let settings = self.shared.settings.lock().unwrap();
         let game = self.shared.game_profile.lock().unwrap().clone();
         let mut pads = self.shared.pads.lock().unwrap();
-        for (slot, c) in manager.controllers() {
+        for (slot, c) in roster.iter() {
+            let slot = *slot;
             let snapshot = c.snapshot();
             let Some(links) = pads.get_mut(c.info.identity()) else {
                 continue;
             };
-            // The mute button toggles the mic LED state.
-            let mute = snapshot.buttons.contains(Buttons::MUTE);
-            if mute && !links.mute_held {
+            // Each press of the mute button toggles the mic LED state. The
+            // presses are counted by the input thread, so none is missed.
+            let presses = links.events.mute_presses.load(Ordering::Relaxed);
+            if presses.wrapping_sub(links.mute_seen) % 2 == 1 {
                 links.mic_muted = !links.mic_muted;
             }
-            links.mute_held = mute;
+            links.mute_seen = presses;
 
             if is_touched(&snapshot) {
                 links.last_active = now;
@@ -632,18 +808,18 @@ impl Engine {
     }
 
     pub fn controllers(&self) -> Vec<ControllerView> {
-        let manager = self.manager.lock().unwrap();
+        let roster = self.roster();
         let settings = self.shared.settings.lock().unwrap();
         let game = self.shared.game_profile.lock().unwrap().clone();
         let pads = self.shared.pads.lock().unwrap();
-        manager
-            .controllers()
+        roster
+            .iter()
             .map(|(slot, c)| {
                 let s = c.snapshot();
                 let id = c.info.identity().to_string();
                 let links = pads.get(&id);
                 ControllerView {
-                    slot,
+                    slot: *slot,
                     name: settings
                         .controller_names
                         .get(&id)
@@ -671,19 +847,24 @@ impl Engine {
         self.shared.settings.lock().unwrap().clone()
     }
 
-    /// Edits the settings, saves them, and applies the result.
+    /// Edits the settings, saves them, and applies the result. The edit is
+    /// made on a copy that is published once it is on disk: the tick thread
+    /// never waits for the disk, and a failed save changes nothing.
     pub fn update_settings<T>(
         &self,
         f: impl FnOnce(&mut Settings) -> Result<T, String>,
     ) -> Result<T, String> {
         let (result, exclusive_changed, exclusive) = {
-            let mut s = self.shared.settings.lock().unwrap();
-            let before = s.exclusive_mode;
-            let r = f(&mut s)?;
-            s.normalize();
-            s.save(&self.settings_path)
+            let _saving = self.shared.saving.lock().unwrap();
+            let mut next = self.shared.settings.lock().unwrap().clone();
+            let before = next.exclusive_mode;
+            let r = f(&mut next)?;
+            next.normalize();
+            next.save(&self.settings_path)
                 .map_err(|e| format!("could not save settings: {e}"))?;
-            (r, before != s.exclusive_mode, s.exclusive_mode)
+            let exclusive = next.exclusive_mode;
+            *self.shared.settings.lock().unwrap() = next;
+            (r, before != exclusive, exclusive)
         };
         self.apply_profiles();
         if exclusive_changed {
@@ -716,14 +897,16 @@ impl Engine {
     }
 
     pub fn swap_slots(&self, a: u8, b: u8) -> bool {
-        self.manager.lock().unwrap().swap_slots(a, b)
+        let mut manager = self.manager.lock().unwrap();
+        let ok = manager.swap_slots(a, b);
+        self.publish_roster(&manager);
+        ok
     }
 
     /// Blinks the lightbar and rumbles briefly so the user can tell which
     /// physical controller is in a slot.
     pub fn identify(&self, slot: u8) -> bool {
-        let manager = self.manager.lock().unwrap();
-        let Some(c) = manager.get(slot) else {
+        let Some(c) = self.controller(slot) else {
             return false;
         };
         c.update_output(|o| {
@@ -741,13 +924,7 @@ impl Engine {
     /// "power off" command. A controller on a USB cable is powered by it and
     /// can't be switched off. It then disappears like any disconnected one.
     pub fn power_off(&self, slot: u8) -> Result<(), PowerOffError> {
-        let c = self
-            .manager
-            .lock()
-            .unwrap()
-            .get(slot)
-            .cloned()
-            .ok_or(PowerOffError::NotFound)?;
+        let c = self.controller(slot).ok_or(PowerOffError::NotFound)?;
         if c.info.transport == Transport::Usb {
             return Err(PowerOffError::Usb);
         }
@@ -764,31 +941,28 @@ impl Engine {
 
     /// Switches every wireless controller off; returns how many.
     pub fn power_off_all(&self) -> usize {
-        let slots: Vec<u8> = self
-            .manager
-            .lock()
-            .unwrap()
-            .controllers()
-            .map(|(slot, _)| slot)
-            .collect();
-        slots
-            .into_iter()
-            .filter(|&s| self.power_off(s).is_ok())
+        self.roster()
+            .iter()
+            .filter(|(slot, _)| self.power_off(*slot).is_ok())
             .count()
     }
 
     pub fn reset_latency(&self, slot: u8) {
-        if let Some(c) = self.manager.lock().unwrap().get(slot) {
+        if let Some(c) = self.controller(slot) {
             c.latency.reset_max();
         }
     }
 
-    /// Stops every controller (unplugging the virtual pads). Hidden
-    /// controllers stay hidden: showing them again would need another UAC
-    /// prompt every time DualBridge closes. Turning exclusive mode off
-    /// makes them visible again.
+    /// Stops every controller (unplugging the virtual pads) and the engine
+    /// threads; nothing reconnects afterwards. Hidden controllers stay
+    /// hidden: showing them again would need another UAC prompt every time
+    /// DualBridge closes. Turning exclusive mode off makes them visible
+    /// again.
     pub fn shutdown(&self) {
-        self.manager.lock().unwrap().shutdown();
+        self.shared.stopping.store(true, Ordering::Release);
+        let mut manager = self.manager.lock().unwrap();
+        manager.shutdown();
+        self.publish_roster(&manager);
     }
 }
 
@@ -808,6 +982,7 @@ impl EngineShared {
         cell.set(profile.mapping.compile());
         let rumble = Arc::new(RumbleLink::default());
         rumble.set_profile(&profile);
+        let events = Arc::new(InputEvents::default());
 
         let (pad, virtual_error) = match profile.virtual_kind {
             VirtualKind::None => (None, None),
@@ -832,7 +1007,8 @@ impl EngineShared {
                 virtual_error,
                 has_virtual: pad.is_some(),
                 mic_muted: false,
-                mute_held: false,
+                events: events.clone(),
+                mute_seen: 0,
                 identify_until: None,
                 last_active: Instant::now(),
             },
@@ -844,6 +1020,8 @@ impl EngineShared {
             pad,
             last: None,
             ps: PsTap::default(),
+            events,
+            mute_down: false,
         };
         (Box::new(sink), output)
     }
@@ -885,7 +1063,7 @@ mod tests {
         let (e, hid, _virt, dir) = engine();
         hid.add(Model::DualShock4, Transport::Bluetooth, "bt");
         hid.add(Model::DualSense, Transport::Usb, "usb");
-        e.manager.lock().unwrap().poll().unwrap();
+        e.poll_once();
         let start = Instant::now();
 
         // Battery saver turns the lightbars off.
@@ -895,7 +1073,7 @@ mod tests {
         })
         .unwrap();
         assert!(e.render_lighting(start).is_empty());
-        let usb = e.manager.lock().unwrap().get(2).unwrap().clone();
+        let usb = e.controller(2).unwrap();
         assert_eq!(usb.output().lightbar, Rgb::BLACK);
 
         // Idle switch-off: only wireless controllers, only once the delay
@@ -933,7 +1111,7 @@ mod tests {
         let (e, hid, _virt, dir) = engine();
         hid.add(Model::DualSense, Transport::Usb, "usb");
         let pro = hid.add(Model::SwitchPro, Transport::Bluetooth, "pro");
-        e.manager.lock().unwrap().poll().unwrap();
+        e.poll_once();
         // A cable powers the controller: it can't be switched off.
         assert_eq!(e.power_off(1), Err(PowerOffError::Usb));
         assert_eq!(e.power_off(9), Err(PowerOffError::NotFound));
@@ -951,15 +1129,9 @@ mod tests {
     fn controller_drives_virtual_pad_and_rumble() {
         let (e, hid, virt, dir) = engine();
         let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
-        // Poll without a Tauri app: call the pieces directly.
-        let events = e.manager.lock().unwrap().poll().unwrap();
+        // Poll without a Tauri app: call the hotplug step directly.
+        let events = e.poll_once();
         assert_eq!(events.len(), 1);
-        {
-            let manager = e.manager.lock().unwrap();
-            let c = manager.get(1).unwrap().clone();
-            let pads = e.shared.pads.lock().unwrap();
-            let _ = pads["p1"].rumble.controller.set(c);
-        }
 
         let mut r = [0u8; 64];
         r[0] = 0x01;
@@ -1041,12 +1213,211 @@ mod tests {
         assert!(!tap.filter(false, ms(11050)));
     }
 
+    /// A DualSense USB report with nothing pressed, or just the mute button.
+    fn dualsense_report(mute: bool) -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[0] = 0x01;
+        r[1 + 7] = 0x08; // D-pad neutral
+        r[1 + 9] = if mute { 0x04 } else { 0 };
+        r
+    }
+
+    #[test]
+    fn quick_mute_tap_is_not_missed() {
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        let c = e.controller(1).unwrap();
+        let reports = || c.latency.stats().reports;
+
+        // Pressed and released between two engine ticks.
+        pad.push_report(&dualsense_report(true));
+        pad.push_report(&dualsense_report(false));
+        wait_until(|| reports() >= 2);
+        e.render_lighting(Instant::now());
+        assert!(e.controllers()[0].mic_muted);
+        // Rendering again without a new press changes nothing.
+        e.render_lighting(Instant::now());
+        assert!(e.controllers()[0].mic_muted);
+
+        // A second tap switches it back; a held button counts once.
+        pad.push_report(&dualsense_report(true));
+        pad.push_report(&dualsense_report(true));
+        pad.push_report(&dualsense_report(false));
+        wait_until(|| reports() >= 5);
+        e.render_lighting(Instant::now());
+        assert!(!e.controllers()[0].mic_muted);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn roster_follows_hotplug_and_swaps() {
+        let (e, hid, _virt, dir) = engine();
+        assert!(e.controllers().is_empty());
+        let a = hid.add(Model::DualSense, Transport::Usb, "a");
+        hid.add(Model::DualShock4, Transport::Bluetooth, "b");
+        assert_eq!(e.poll_once().len(), 2);
+        let ids = |e: &Engine| -> Vec<(u8, String)> {
+            e.controllers()
+                .into_iter()
+                .map(|c| (c.slot, c.identity))
+                .collect()
+        };
+        assert_eq!(ids(&e), [(1, "a".to_string()), (2, "b".to_string())]);
+
+        // A swap shows at once, without waiting for the next poll.
+        assert!(e.swap_slots(1, 2));
+        assert_eq!(ids(&e), [(1, "b".to_string()), (2, "a".to_string())]);
+        assert!(e.identify(2));
+        assert!(!e.identify(3));
+
+        // Nothing changed: no events, same list.
+        assert!(e.poll_once().is_empty());
+        assert_eq!(ids(&e).len(), 2);
+
+        a.disconnect();
+        assert_eq!(e.poll_once().len(), 1);
+        assert_eq!(ids(&e), [(1, "b".to_string())]);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reconnecting_within_one_poll_keeps_the_controller_whole() {
+        let (e, hid, virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        let first = e.controller(1).unwrap();
+
+        // The device drops and is back before the next poll: a quick replug,
+        // or Windows restarting it after HidHide hid it.
+        pad.disconnect();
+        wait_until(|| !first.is_connected());
+        pad.reconnect();
+        let events = e.poll_once();
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ManagerEvent::Disconnected { .. },
+                ManagerEvent::Connected { .. }
+            ]
+        ));
+
+        // The new connection has everything: status, lighting and rumble.
+        let c = e.controller(1).unwrap();
+        assert!(!Arc::ptr_eq(&first, &c));
+        let views = e.controllers();
+        assert_eq!(views.len(), 1);
+        assert!(views[0].has_virtual);
+        e.render_lighting(Instant::now());
+        assert_eq!(e.controllers()[0].lightbar, "#0040FF");
+        let vpads = virt.pads();
+        vpads.last().unwrap().game_rumble(90, 30);
+        wait_until(|| c.output().rumble_strong == 90);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unusable_controller_gets_no_virtual_pad() {
+        let (e, hid, virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        // Listed by the system but impossible to open (not ready, or
+        // switched off and not gone yet).
+        pad.set_max_opens(0);
+        for _ in 0..6 {
+            e.poll_once();
+        }
+        // No virtual controller came and went for it, tries included.
+        assert!(virt.pads().is_empty());
+        assert!(e.controllers().is_empty());
+        assert!(e.shared.pads.lock().unwrap().is_empty());
+
+        // Once it opens, it gets its virtual controller, plugged in once.
+        pad.set_max_opens(usize::MAX);
+        for _ in 0..6 {
+            e.poll_once();
+        }
+        assert_eq!(virt.pads().len(), 1);
+        assert_eq!(e.controllers().len(), 1);
+        assert!(e.controllers()[0].has_virtual);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shutdown_is_final() {
+        let (e, hid, virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        assert_eq!(e.controllers().len(), 1);
+        e.shutdown();
+        assert!(e.controllers().is_empty());
+        assert!(virt.pads()[0].is_unplugged());
+        // The controller is still plugged in, but nothing reconnects it.
+        assert!(e.poll_once().is_empty());
+        assert!(e.controllers().is_empty());
+        assert_eq!(virt.pads().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ui_snapshots_only_while_visible() {
+        let (e, _hid, _virt, dir) = engine();
+        // Started hidden (in the tray): nothing is sent.
+        assert!(!e.ui_active());
+        e.set_window_shown(true);
+        assert!(e.ui_active());
+        // Minimized or covered: the page reports itself hidden.
+        e.set_page_visible(false);
+        assert!(!e.ui_active());
+        e.shared.ui_refresh.store(false, Ordering::Release);
+        // Coming back asks for a fresh snapshot, even an empty one.
+        e.set_page_visible(true);
+        assert!(e.ui_active());
+        assert!(e.shared.ui_refresh.load(Ordering::Acquire));
+        e.set_window_shown(false);
+        assert!(!e.ui_active());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_save_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("dualbridge-nosave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The settings folder cannot be created: a file is in the way.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let e = Engine::new(
+            Box::new(MockBackend::default()),
+            Box::new(MockVirtualBackend::default()),
+            blocker.join("settings.json"),
+            false,
+        );
+        let before = e.settings();
+        let result = e.update_settings(|s| {
+            s.battery_saver = true;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(e.settings(), before);
+        // An edit that reports an error is not saved either.
+        let result: Result<(), String> = e.update_settings(|s| {
+            s.battery_saver = true;
+            Err("nope".into())
+        });
+        assert_eq!(result, Err("nope".into()));
+        assert_eq!(e.settings(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn missing_driver_is_reported() {
         let (e, hid, virt, dir) = engine();
         virt.set_status(BackendStatus::DriverMissing);
         hid.add(Model::DualShock4, Transport::Bluetooth, "p1");
-        e.manager.lock().unwrap().poll().unwrap();
+        e.poll_once();
         let views = e.controllers();
         assert!(!views[0].has_virtual);
         assert!(views[0].virtual_error.is_some());
