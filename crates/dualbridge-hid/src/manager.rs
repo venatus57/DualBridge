@@ -4,7 +4,8 @@
 //! background thread: it notices new and removed controllers and starts or
 //! stops their I/O threads. Slots stay packed: when a controller leaves, the
 //! ones after it move down (controller 3 becomes 2), and a new controller
-//! takes the next number.
+//! takes the next number. A controller that only drops for a moment (it is
+//! back by the next poll) keeps its number.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,6 +18,13 @@ use crate::{DeviceInfo, HidBackend, HidResult};
 
 /// Maximum number of controllers handled at once.
 pub const MAX_SLOTS: usize = 8;
+
+/// A controller that could not be opened is tried again on each of the next
+/// polls this many times: right after it appears (or after Windows restarts
+/// it) it is often just not ready yet.
+const QUICK_RETRIES: u32 = 3;
+/// After that, it is only tried again every so many polls.
+const SLOW_RETRY_EVERY: u32 = 5;
 
 /// Something that changed during a [`ControllerManager::poll`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -48,7 +56,9 @@ pub enum ManagerEvent {
 }
 
 /// Builds what a new controller needs: the sink for its input reports and its
-/// first output state (lighting). Called with the 1-based slot number.
+/// first output state (lighting). Called with the 1-based slot number, once
+/// the controller was opened and answers: a sink usually plugs in a virtual
+/// controller, which must not come and go for a device that cannot be used.
 pub trait ControllerFactory: Send {
     fn create(&mut self, info: &DeviceInfo, slot: u8) -> (Box<dyn InputSink>, OutputState);
 }
@@ -70,7 +80,8 @@ pub struct ControllerManager<B: HidBackend> {
     backend: B,
     factory: Box<dyn ControllerFactory>,
     slots: [Option<Slot>; MAX_SLOTS],
-    /// Paths that failed to open, so we don't retry (and report) every poll.
+    /// Paths that failed to open, with the polls since: they are not
+    /// reported again, and after a few tries not retried on every poll.
     failed: HashMap<String, u32>,
     /// Other connections of controllers already in use (paths).
     duplicates: HashSet<String>,
@@ -92,28 +103,32 @@ impl<B: HidBackend> ControllerManager<B> {
         let mut events = Vec::new();
         let devices = self.backend.enumerate()?;
 
-        // Drop controllers whose threads ended or that are no longer listed.
-        let mut removed = false;
+        // Drop controllers whose threads ended or that are no longer listed,
+        // remembering who was in which slot (0-based).
+        let mut left: Vec<(usize, String)> = Vec::new();
+        let mut stayed: Vec<usize> = Vec::new();
         for (i, entry) in self.slots.iter_mut().enumerate() {
             let gone = match entry {
                 Some(s) => {
                     let shared = s.handle.shared();
                     !shared.is_connected() || !devices.iter().any(|d| d.path == shared.info.path)
                 }
-                None => false,
+                None => continue,
             };
-            if gone {
-                let slot = entry.take().unwrap();
-                let info = slot.handle.shared().info.clone();
-                slot.handle.stop();
-                removed = true;
-                events.push(ManagerEvent::Disconnected {
-                    slot: i as u8 + 1,
-                    info,
-                });
+            if !gone {
+                stayed.push(i);
+                continue;
             }
+            let slot = entry.take().unwrap();
+            let info = slot.handle.shared().info.clone();
+            slot.handle.stop();
+            left.push((i, info.identity().to_string()));
+            events.push(ManagerEvent::Disconnected {
+                slot: i as u8 + 1,
+                info,
+            });
         }
-        if removed {
+        if !left.is_empty() {
             self.compact();
         }
         self.failed
@@ -121,60 +136,105 @@ impl<B: HidBackend> ControllerManager<B> {
         self.duplicates
             .retain(|path| devices.iter().any(|d| &d.path == path));
 
-        for info in devices {
-            let mut same_path = false;
-            let mut same_controller = false;
-            for s in self.slots.iter().flatten() {
-                let i = &s.handle.shared().info;
-                same_path |= i.path == info.path;
-                same_controller |= i.identity() == info.identity();
-            }
-            if same_path {
-                continue;
-            }
-            if same_controller {
-                // The same controller on USB and Bluetooth at once: keep the
-                // connection already in use.
-                if self.duplicates.insert(info.path.clone()) {
-                    events.push(ManagerEvent::Duplicate { info });
-                }
-                continue;
-            }
-            // Retry a failing device only every few polls.
-            if let Some(n) = self.failed.get_mut(&info.path) {
-                *n += 1;
-                if *n % 5 != 0 {
-                    continue;
-                }
-            }
-            let Some(index) = self.slots.iter().position(Option::is_none) else {
-                events.push(ManagerEvent::NoFreeSlot { info });
-                continue;
-            };
-            let slot_number = index as u8 + 1;
-            let (sink, output) = self.factory.create(&info, slot_number);
-            match ControllerHandle::start(&mut self.backend, info.clone(), sink, output) {
-                Ok(handle) => {
-                    self.failed.remove(&info.path);
-                    self.slots[index] = Some(Slot { handle });
-                    events.push(ManagerEvent::Connected {
-                        slot: slot_number,
-                        info,
-                    });
-                }
-                Err(e) => {
-                    let first_failure = !self.failed.contains_key(&info.path);
-                    self.failed.entry(info.path.clone()).or_insert(0);
-                    if first_failure {
-                        events.push(ManagerEvent::OpenFailed {
-                            info,
-                            error: e.to_string(),
-                        });
-                    }
-                }
+        // A controller that dropped and is listed again already (a quick
+        // replug, Windows restarting the device, a switch from Bluetooth to
+        // the cable) takes its place back, ahead of everyone who used to be
+        // after it: players keep their numbers through a hiccup.
+        let was_in = |d: &DeviceInfo| {
+            left.iter()
+                .find(|(_, identity)| identity == d.identity())
+                .map(|(slot, _)| *slot)
+        };
+        let (mut back, new): (Vec<_>, Vec<_>) =
+            devices.into_iter().partition(|d| was_in(d).is_some());
+        back.sort_by_key(|d| was_in(d));
+        for info in back {
+            let Some(was) = was_in(&info) else { continue };
+            // `stayed` lists, slot by slot, where the connected ones were.
+            let position = stayed.iter().filter(|&&i| i < was).count();
+            if self.connect(info, Some(position), &mut events) {
+                stayed.insert(position, was);
             }
         }
+        // New controllers take the next free slots.
+        for info in new {
+            self.connect(info, None, &mut events);
+        }
         Ok(events)
+    }
+
+    /// Starts a listed device, unless it is in use already or failed to open
+    /// recently. It goes to slot index `position`, moving the controllers
+    /// from there up by one, or with `None` to the first free slot. Returns
+    /// whether it is connected now.
+    fn connect(
+        &mut self,
+        info: DeviceInfo,
+        position: Option<usize>,
+        events: &mut Vec<ManagerEvent>,
+    ) -> bool {
+        let mut same_path = false;
+        let mut same_controller = false;
+        for s in self.slots.iter().flatten() {
+            let i = &s.handle.shared().info;
+            same_path |= i.path == info.path;
+            same_controller |= i.identity() == info.identity();
+        }
+        if same_path {
+            return false;
+        }
+        if same_controller {
+            // The same controller on USB and Bluetooth at once: keep the
+            // connection already in use.
+            if self.duplicates.insert(info.path.clone()) {
+                events.push(ManagerEvent::Duplicate { info });
+            }
+            return false;
+        }
+        // Retry a failing device at once a few times, then only every few
+        // polls.
+        if let Some(n) = self.failed.get_mut(&info.path) {
+            *n += 1;
+            if *n > QUICK_RETRIES && *n % SLOW_RETRY_EVERY != 0 {
+                return false;
+            }
+        }
+        // Slots are packed: the first free one is right after the last
+        // controller.
+        let Some(free) = self.slots.iter().position(Option::is_none) else {
+            events.push(ManagerEvent::NoFreeSlot { info });
+            return false;
+        };
+        let index = position.map_or(free, |p| p.min(free));
+        let slot_number = index as u8 + 1;
+        let started = ControllerHandle::open(&mut self.backend, info.clone()).and_then(|opened| {
+            let (sink, output) = self.factory.create(&info, slot_number);
+            opened.start(sink, output)
+        });
+        match started {
+            Ok(handle) => {
+                self.failed.remove(&info.path);
+                // Make room: the controllers from `index` move up by one.
+                self.slots[index..=free].rotate_right(1);
+                self.slots[index] = Some(Slot { handle });
+                events.push(ManagerEvent::Connected {
+                    slot: slot_number,
+                    info,
+                });
+                true
+            }
+            Err(e) => {
+                let first_failure = !self.failed.contains_key(&info.path);
+                self.failed.entry(info.path.clone()).or_insert(0);
+                if first_failure {
+                    events.push(ManagerEvent::OpenFailed {
+                        info,
+                        error: e.to_string(),
+                    });
+                }
+                false
+            }
+        }
     }
 
     /// Moves controllers down to fill the gaps left by disconnected ones.
