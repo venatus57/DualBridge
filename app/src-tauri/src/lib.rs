@@ -206,6 +206,11 @@ pub fn run() {
             commands::input_history,
             commands::preview_lighting,
             commands::driver_status,
+            commands::bluetooth_scan,
+            commands::bluetooth_paired,
+            commands::bluetooth_pair,
+            commands::bluetooth_forget,
+            commands::open_bluetooth_settings,
             commands::install_driver,
         ])
         .run(tauri::generate_context!())

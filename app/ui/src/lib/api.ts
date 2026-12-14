@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { hsv, lerp, scale, toHex } from "./color";
 import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
+  BtDevice,
   ControllerView,
   LightingConfig,
   HistoryView,
@@ -57,6 +58,12 @@ export interface Api {
   inputHistory(identity: string): Promise<HistoryView | null>;
   previewLighting(lighting: LightingConfig, slot: number, batteryPercent: number, durationMs: number, fps: number): Promise<string[]>;
   installDriver(driver: "vigembus" | "hidhide"): Promise<void>;
+  /** Controllers in pairing mode nearby, and paired ones (takes ~6 s). Rejects with a `PairError`. */
+  bluetoothScan(): Promise<BtDevice[]>;
+  bluetoothPaired(): Promise<BtDevice[]>;
+  bluetoothPair(address: string): Promise<void>;
+  bluetoothForget(address: string): Promise<void>;
+  openBluetoothSettings(): Promise<void>;
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
   openUrl(url: string): Promise<void>;
@@ -98,6 +105,11 @@ const tauriApi: Api = {
   previewLighting: (lighting, slot, batteryPercent, durationMs, fps) =>
     invoke("preview_lighting", { lighting, slot, batteryPercent, durationMs, fps }),
   installDriver: (driver) => invoke("install_driver", { driver }),
+  bluetoothScan: () => invoke("bluetooth_scan"),
+  bluetoothPaired: () => invoke("bluetooth_paired"),
+  bluetoothPair: (address) => invoke("bluetooth_pair", { address }),
+  bluetoothForget: (address) => invoke("bluetooth_forget", { address }),
+  openBluetoothSettings: () => invoke("open_bluetooth_settings"),
   async getAutostart() {
     const { isEnabled } = await import("@tauri-apps/plugin-autostart");
     return isEnabled();
@@ -256,6 +268,13 @@ function createDemoApi(): Api {
     return settings.battery_saver ? "#000000" : demoRender(l, t, slot, battery);
   }
 
+  // Bluetooth: one controller waiting in pairing mode, two already paired.
+  const demoNearby: BtDevice = { address: "D0BCC1000003", name: "DualSense Wireless Controller", model: "dual_sense", paired: false, connected: false };
+  const demoPaired: BtDevice[] = [
+    { address: "A4AE12000001", name: "Wireless Controller", model: "dual_shock4", paired: true, connected: true },
+    { address: "98B6E9000002", name: "Pro Controller", model: "switch_pro", paired: true, connected: true },
+  ];
+
   // Callers get copies, like they would from the real backend.
   const clone = (): Settings => JSON.parse(JSON.stringify(settings));
 
@@ -409,6 +428,27 @@ function createDemoApi(): Api {
       return Array.from({ length: frames }, (_, i) => demoRender(lighting, (i * 1000) / fps, slot, battery));
     },
     async installDriver() {},
+    async bluetoothScan() {
+      await new Promise((r) => setTimeout(r, 1500));
+      return [...(demoNearby.paired ? [] : [demoNearby]), ...demoPaired].map((d) => ({ ...d }));
+    },
+    async bluetoothPaired() {
+      return demoPaired.map((d) => ({ ...d }));
+    },
+    async bluetoothPair(address) {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (address === demoNearby.address && !demoNearby.paired) {
+        demoNearby.paired = true;
+        demoPaired.unshift(demoNearby);
+      }
+    },
+    async bluetoothForget(address) {
+      const i = demoPaired.findIndex((d) => d.address === address);
+      if (i < 0) throw { kind: "not_found" };
+      demoPaired[i].paired = false;
+      demoPaired.splice(i, 1);
+    },
+    async openBluetoothSettings() {},
     async getAutostart() {
       return false;
     },

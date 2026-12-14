@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dualbridge_core::lighting::{LightingConfig, LightingContext};
 use dualbridge_core::profile::Profile;
 use dualbridge_core::state::{Battery, Charging};
+use dualbridge_hid::pairing::{self, BtDevice, PairError};
 use dualbridge_virtual::{hidhide, BackendStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -370,6 +371,61 @@ pub fn preview_lighting(
             lighting.render(&ctx).lightbar.to_hex()
         })
         .collect()
+}
+
+/// Looks for controllers in pairing mode nearby (about 6 seconds), and
+/// lists the paired ones.
+#[tauri::command(async)]
+pub fn bluetooth_scan(engine: EngineState) -> Result<Vec<BtDevice>, PairError> {
+    if engine.demo {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        return Ok(crate::demo::bluetooth_devices(true));
+    }
+    pairing::scan()
+}
+
+/// The controllers paired with this computer.
+#[tauri::command(async)]
+pub fn bluetooth_paired(engine: EngineState) -> Result<Vec<BtDevice>, PairError> {
+    if engine.demo {
+        return Ok(crate::demo::bluetooth_devices(false));
+    }
+    pairing::paired()
+}
+
+/// Pairs a controller found by `bluetooth_scan`; it then connects by itself.
+#[tauri::command(async)]
+pub fn bluetooth_pair(engine: EngineState, address: String) -> Result<(), PairError> {
+    if engine.demo {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        return Ok(());
+    }
+    pairing::pair(&address)
+}
+
+/// Removes a controller's pairing (it then has to be paired again).
+#[tauri::command(async)]
+pub fn bluetooth_forget(engine: EngineState, address: String) -> Result<(), PairError> {
+    if engine.demo {
+        return Ok(());
+    }
+    pairing::forget(&address)
+}
+
+/// Opens the system's Bluetooth settings.
+#[tauri::command(async)]
+pub fn open_bluetooth_settings(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = if cfg!(target_os = "windows") {
+        "ms-settings:bluetooth"
+    } else if cfg!(target_os = "macos") {
+        "x-apple.systempreferences:com.apple.BluetoothSettings"
+    } else {
+        return Err("no Bluetooth settings page known on this system".into());
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]

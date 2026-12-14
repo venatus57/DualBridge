@@ -18,6 +18,7 @@ DualBridge is an independent, open-source project inspired by DS4Windows. It is 
 - **Low latency**: a dedicated high-priority input thread per controller
 - **Lighting**: per-controller colors, breathing, rainbow, color cycle, strobe, battery level, low-battery warning, DualSense player and mic LEDs
 - **Profiles**: button remapping, stick dead zones and curves, **sharp directions with rapid trigger** (keyboard-like precision for fighting and platform games), trigger settings, DualSense adaptive triggers, vibration; switched automatically per game
+- **Bluetooth pairing from the app** (Windows): find controllers in pairing mode, pair them, or forget one that no longer reconnects
 - **Battery**: level per controller, battery saver, switch off from the app, automatic switch-off when idle
 - **Alerts on the controller**: it flashes and vibrates at 15 % and 5 % battery, glows green once charged, and the others flash when a player's controller drops
 - **Input history**, fighting-game style: every input with how many frames it lasted, to work on timings and combos

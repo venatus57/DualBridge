@@ -18,6 +18,18 @@ connection (USB / Bluetooth), and OS version.
 - [ ] Answering "No" to that permission prompt keeps DualBridge open, with a message and the banner still there; "Install" works again
 - [ ] Settings > About > "Check now" says "up to date" on the latest version
 
+## Bluetooth pairing (Windows)
+
+- [ ] Controllers > Pair, controller in pairing mode (fast flashing), Search:
+      it shows up under "Found nearby" with the right model, within ~6 s.
+- [ ] "Pair": no Windows window or notification asks anything; the
+      controller connects by itself and gets a card a few seconds later.
+- [ ] DualShock 4, DualSense and Pro Controller all pair this way.
+- [ ] A controller not in pairing mode: "Pair" reports it did not accept.
+- [ ] "Forget" (two clicks) removes it from Windows' Bluetooth devices; it
+      can then be paired again.
+- [ ] No Bluetooth adapter, or Bluetooth off: a clear message, no crash.
+
 ## Connection
 
 For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):

@@ -226,6 +226,20 @@ export interface ControllerView {
   inputs: number;
 }
 
+/** A Bluetooth controller (`pairing::BtDevice`). */
+export interface BtDevice {
+  address: string;
+  name: string;
+  model: Model | null;
+  paired: boolean;
+  connected: boolean;
+}
+
+/** Why pairing failed (`pairing::PairError`). */
+export type PairError =
+  | { kind: "unsupported" | "no_radio" | "bad_address" | "not_found" | "cancelled" }
+  | { kind: "failed"; code: number };
+
 /** One input of the history (`history::HistoryEntry`). */
 export interface HistoryEntry {
   /** Start, in ms. */
