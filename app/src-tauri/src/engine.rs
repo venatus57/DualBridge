@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dualbridge_core::calibration::CalibratedMotion;
-use dualbridge_core::lighting::LightingContext;
+use dualbridge_core::lighting::{slot_color, LightingContext};
 use dualbridge_core::mapping::{Mapper, XInputState};
 use dualbridge_core::output::{OutputState, PlayerLedBrightness, PlayerLeds, TriggerEffect};
 use dualbridge_core::profile::{Profile, VirtualKind};
-use dualbridge_core::state::{Battery, Buttons, Touch};
+use dualbridge_core::state::{Battery, Buttons, Charging, Touch};
 use dualbridge_core::{ControllerState, Model, Rgb, Transport};
 use dualbridge_hid::bluetooth;
 use dualbridge_hid::latency::LatencyStats;
@@ -147,13 +147,32 @@ pub enum SignalKind {
     Reveal,
     /// The player's team won a round: a fast rainbow.
     Victory,
+    /// The battery reached 15 %: two flashes.
+    LowBattery,
+    /// The battery reached 5 %: three flashes.
+    CriticalBattery,
+    /// Done charging: a green glow.
+    Charged,
+    /// Another player's controller disconnected: two quick flashes in that
+    /// player's color.
+    Disconnected,
 }
+
+/// Low-battery alerts: a first one at this level, a last one at the next.
+const LOW_BATTERY: u8 = 15;
+const CRITICAL_BATTERY: u8 = 5;
+/// Alerts start again once the battery is back above this (or charging).
+const BATTERY_RESET: u8 = 25;
 
 impl SignalKind {
     fn length(self) -> Duration {
         Duration::from_millis(match self {
             SignalKind::Reveal => 1500,
             SignalKind::Victory => 2600,
+            SignalKind::LowBattery => 1200,
+            SignalKind::CriticalBattery => 1700,
+            SignalKind::Charged => 1600,
+            SignalKind::Disconnected => 800,
         })
     }
 
@@ -166,6 +185,26 @@ impl SignalKind {
                 color
             }),
             SignalKind::Victory => Some(Rgb::from_hsv((ms % 600) as f32 * 0.6, 1.0, 1.0)),
+            SignalKind::LowBattery => Some(if matches!(ms, 0..250 | 450..700) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+            SignalKind::CriticalBattery => Some(if matches!(ms, 0..250 | 450..700 | 900..1150) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+            // Rises, then fades out.
+            SignalKind::Charged => {
+                let x = ms as f32 / 1600.0;
+                Some(color.scale(1.0 - (2.0 * x - 1.0).abs()))
+            }
+            SignalKind::Disconnected => Some(if matches!(ms, 0..180 | 300..480) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
         }
     }
 
@@ -174,6 +213,9 @@ impl SignalKind {
         match self {
             SignalKind::Reveal if ms < 150 => 90,
             SignalKind::Victory if matches!(ms, 0..180 | 300..480) => 150,
+            SignalKind::LowBattery if matches!(ms, 0..130 | 450..580) => 110,
+            SignalKind::CriticalBattery if matches!(ms, 0..130 | 450..580 | 900..1030) => 140,
+            SignalKind::Disconnected if ms < 120 => 80,
             _ => 0,
         }
     }
@@ -252,6 +294,11 @@ struct PadLinks {
     signal: Option<Signal>,
     /// Rumble strength last sent for a signal.
     signal_rumble: u8,
+    /// Battery alerts already given while discharging: 0 none, 1 low, 2
+    /// critical.
+    battery_alerts: u8,
+    /// Charging state at the last tick (known once a full report came).
+    last_charging: Option<Charging>,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
 }
@@ -286,6 +333,9 @@ struct EngineShared {
     ui_refresh: AtomicBool,
     /// Set by [`Engine::shutdown`]: the threads stop and nothing reconnects.
     stopping: AtomicBool,
+    /// Controllers switched off on purpose, by identity, with when: their
+    /// disconnection is not announced.
+    switched_off: Mutex<HashMap<String, Instant>>,
 }
 
 /// Progress of HidHide changes, which need an elevated helper (UAC prompt).
@@ -299,6 +349,34 @@ struct HidingState {
     /// Check again for connected controllers that still need hiding (some
     /// may have connected while the helper was running).
     recheck: bool,
+}
+
+/// Something worth telling the user about a controller, shown in the app
+/// (the controllers flash on their own).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub slot: u8,
+    pub name: String,
+    pub percent: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    LowBattery,
+    CriticalBattery,
+    Charged,
+    Disconnected,
+}
+
+/// What a lighting tick found.
+#[derive(Debug, Default)]
+struct LightTick {
+    /// Wireless controllers idle for longer than the automatic switch-off
+    /// delay.
+    idle: Vec<u8>,
+    notices: Vec<Notice>,
 }
 
 /// Why a controller could not be switched off (shown in the UI).
@@ -392,6 +470,65 @@ fn is_touched(s: &ControllerState) -> bool {
         || s.r2 > TRIGGER
 }
 
+/// Starts a battery alert on a controller when its battery crosses a level:
+/// low, then critical while discharging, and "charged" when charging ends.
+/// Returns the notice for the app (without the name), if any.
+fn battery_alert(
+    links: &mut PadLinks,
+    battery: &Battery,
+    settings: &Settings,
+    slot: u8,
+    now: Instant,
+) -> Option<Notice> {
+    let n = settings.notifications;
+    let before = links.last_charging.replace(battery.charging);
+    let discharging = battery.charging == Charging::Discharging;
+    if !discharging || battery.percent >= BATTERY_RESET {
+        links.battery_alerts = 0;
+    }
+    let (kind, notice, color) = if discharging && n.low_battery {
+        if battery.percent <= CRITICAL_BATTERY && links.battery_alerts < 2 {
+            links.battery_alerts = 2;
+            (
+                SignalKind::CriticalBattery,
+                NoticeKind::CriticalBattery,
+                Rgb::RED,
+            )
+        } else if battery.percent <= LOW_BATTERY && links.battery_alerts < 1 {
+            links.battery_alerts = 1;
+            (
+                SignalKind::LowBattery,
+                NoticeKind::LowBattery,
+                Rgb::new(255, 120, 0),
+            )
+        } else {
+            return None;
+        }
+    } else if n.charged && battery.charging == Charging::Full && before == Some(Charging::Charging)
+    {
+        (
+            SignalKind::Charged,
+            NoticeKind::Charged,
+            Rgb::new(0, 220, 60),
+        )
+    } else {
+        return None;
+    };
+    links.signal = Some(Signal {
+        kind,
+        color,
+        started: now,
+        // A charging controller sits on its cable: no need to vibrate.
+        rumble: n.vibrate && kind != SignalKind::Charged,
+    });
+    Some(Notice {
+        kind: notice,
+        slot,
+        name: String::new(),
+        percent: battery.percent,
+    })
+}
+
 fn output_for(profile: &Profile, model: Model) -> OutputState {
     let (left, right) = if model.is_dualsense() {
         (profile.left_trigger, profile.right_trigger)
@@ -430,6 +567,7 @@ impl Engine {
             page_visible: AtomicBool::new(true),
             ui_refresh: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
+            switched_off: Mutex::new(HashMap::new()),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -470,9 +608,12 @@ impl Engine {
         let mut last_conflicts: Option<Instant> = None;
         while !self.stopping() {
             let now = Instant::now();
-            let events = self.poll_once();
+            let (events, notices) = self.poll_with_notices();
             if !events.is_empty() {
                 let _ = app.emit("device-events", &events);
+            }
+            for n in notices {
+                let _ = app.emit("notice", n);
             }
             self.check_foreground();
             if last_conflicts.is_none_or(|t| now - t >= CONFLICTS_EVERY) {
@@ -502,9 +643,13 @@ impl Engine {
             let connected = !self.roster().is_empty();
             if connected && last_light.is_none_or(|t| now - t + LIGHT_SLACK >= LIGHT_FRAME) {
                 last_light = Some(now);
-                for slot in self.render_lighting(now) {
+                let tick = self.render_lighting(now);
+                for slot in tick.idle {
                     // Idle for too long: switch it off (best effort).
                     let _ = self.power_off(slot);
+                }
+                for n in tick.notices {
+                    let _ = app.emit("notice", n);
                 }
             }
             let ui = self.ui_active();
@@ -571,28 +716,37 @@ impl Engine {
         self.shared.ui_refresh.store(true, Ordering::Release);
     }
 
-    /// Looks for connected and disconnected controllers, starts and stops
-    /// them, and returns what changed. Slow when a controller connects: only
-    /// the hotplug thread calls it.
+    #[cfg(test)]
     fn poll_once(&self) -> Vec<ManagerEvent> {
+        self.poll_with_notices().0
+    }
+
+    /// Looks for connected and disconnected controllers, starts and stops
+    /// them, and returns what changed, with the disconnections to announce.
+    /// Slow when a controller connects: only the hotplug thread calls it.
+    fn poll_with_notices(&self) -> (Vec<ManagerEvent>, Vec<Notice>) {
         let recheck = std::mem::take(&mut self.shared.hiding.lock().unwrap().recheck);
         if recheck {
             self.hide_connected(false);
         }
         let exclusive = self.shared.settings.lock().unwrap().exclusive_mode;
         let mut to_hide = Vec::new();
+        // Controllers that left for good in this poll: (slot, identity).
+        let mut gone = Vec::new();
+        // The roster before the poll still knows how they looked.
+        let before = self.roster();
         let events = {
             let mut manager = self.manager.lock().unwrap();
             // Checked with the lock held: after a shutdown nothing reconnects.
             if self.stopping() {
-                return Vec::new();
+                return Default::default();
             }
             let events = match manager.poll() {
                 Ok(e) => e,
-                Err(_) => return Vec::new(),
+                Err(_) => return Default::default(),
             };
             if events.is_empty() {
-                return events;
+                return Default::default();
             }
             for event in &events {
                 match event {
@@ -607,7 +761,7 @@ impl Engine {
                             to_hide.push(info.path.clone());
                         }
                     }
-                    ManagerEvent::Disconnected { info, .. } => {
+                    ManagerEvent::Disconnected { slot, info } => {
                         // The same controller may be back in this very poll
                         // (a quick replug, or Windows restarting the device
                         // once HidHide hid it). Its new links replaced the
@@ -618,6 +772,7 @@ impl Engine {
                         });
                         if !back {
                             self.shared.pads.lock().unwrap().remove(info.identity());
+                            gone.push((*slot, info.identity().to_string()));
                         }
                     }
                     // A controller's other connection (cable + Bluetooth):
@@ -632,7 +787,57 @@ impl Engine {
             events
         };
         self.change_hiding(to_hide, true, false);
-        events
+        let notices = self.announce_disconnections(&gone, &before);
+        (events, notices)
+    }
+
+    /// The other players' controllers flash in the color of each player whose
+    /// controller dropped, unless it was switched off on purpose.
+    fn announce_disconnections(&self, gone: &[(u8, String)], before: &Roster) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        if gone.is_empty() {
+            return notices;
+        }
+        let now = Instant::now();
+        let mut switched_off = self.shared.switched_off.lock().unwrap();
+        switched_off.retain(|_, t| now.duration_since(*t) < Duration::from_secs(20));
+        let settings = self.shared.settings.lock().unwrap();
+        if !settings.notifications.disconnect {
+            return notices;
+        }
+        let mut pads = self.shared.pads.lock().unwrap();
+        for (slot, identity) in gone {
+            if switched_off.remove(identity).is_some() {
+                continue;
+            }
+            let old = before.iter().find(|(_, c)| c.info.identity() == identity);
+            let name = settings
+                .controller_names
+                .get(identity)
+                .cloned()
+                .or_else(|| old.map(|(_, c)| c.info.model.display_name().to_string()))
+                .unwrap_or_default();
+            // Its light just before, if it was on; else its slot's color.
+            let lit = old
+                .map(|(_, c)| c.output().lightbar)
+                .filter(|c| *c != Rgb::BLACK);
+            let color = lit.unwrap_or_else(|| slot_color(*slot));
+            for links in pads.values_mut() {
+                links.signal = Some(Signal {
+                    kind: SignalKind::Disconnected,
+                    color,
+                    started: now,
+                    rumble: settings.notifications.vibrate,
+                });
+            }
+            notices.push(Notice {
+                kind: NoticeKind::Disconnected,
+                slot: *slot,
+                name,
+                percent: old.map(|(_, c)| c.snapshot().battery.percent).unwrap_or(0),
+            });
+        }
+        notices
     }
 
     /// Hides every connected controller that isn't hidden yet. `force`
@@ -753,11 +958,11 @@ impl Engine {
         self.shared.conflicts.lock().unwrap().clone()
     }
 
-    /// Renders and sends every controller's lighting. Returns the slots of
-    /// wireless controllers idle for longer than the automatic switch-off
-    /// delay.
-    fn render_lighting(&self, now: Instant) -> Vec<u8> {
-        let mut idle = Vec::new();
+    /// Renders and sends every controller's lighting, and starts battery
+    /// alerts. Also finds wireless controllers idle for longer than the
+    /// automatic switch-off delay.
+    fn render_lighting(&self, now: Instant) -> LightTick {
+        let mut tick = LightTick::default();
         let time_ms = now.saturating_duration_since(self.started).as_millis() as u64;
         let roster = self.roster();
         let settings = self.shared.settings.lock().unwrap();
@@ -785,9 +990,20 @@ impl Engine {
                 && c.info.transport == Transport::Bluetooth
                 && now - links.last_active >= idle_off
             {
-                idle.push(slot);
+                tick.idle.push(slot);
                 // Don't retry every tick if it can't be switched off.
                 links.last_active = now;
+            }
+
+            if snapshot.full {
+                if let Some(n) = battery_alert(links, &snapshot.battery, &settings, slot, now) {
+                    let name = settings
+                        .controller_names
+                        .get(c.info.identity())
+                        .cloned()
+                        .unwrap_or_else(|| c.info.model.display_name().to_string());
+                    tick.notices.push(Notice { name, ..n });
+                }
             }
 
             let profile = settings.profile_for(c.info.identity(), game.as_deref());
@@ -881,7 +1097,7 @@ impl Engine {
                 }
             });
         }
-        idle
+        tick
     }
 
     /// Pushes the current profiles to every connected controller.
@@ -1019,13 +1235,20 @@ impl Engine {
         }
         if c.info.model.is_switch() {
             c.update_output(|o| o.power_off = true);
-            return Ok(());
+        } else {
+            let mac = c.info.serial.as_deref().unwrap_or_default();
+            bluetooth::disconnect(mac).map_err(|e| match e {
+                bluetooth::PowerOffError::Unsupported => PowerOffError::Unsupported,
+                e => PowerOffError::Failed(e.to_string()),
+            })?;
         }
-        let mac = c.info.serial.as_deref().unwrap_or_default();
-        bluetooth::disconnect(mac).map_err(|e| match e {
-            bluetooth::PowerOffError::Unsupported => PowerOffError::Unsupported,
-            e => PowerOffError::Failed(e.to_string()),
-        })
+        // Switched off on purpose: its disconnection is not announced.
+        self.shared
+            .switched_off
+            .lock()
+            .unwrap()
+            .insert(c.info.identity().to_string(), Instant::now());
+        Ok(())
     }
 
     /// Switches every wireless controller off; returns how many.
@@ -1161,6 +1384,8 @@ impl EngineShared {
                 identify_until: None,
                 signal: None,
                 signal_rumble: 0,
+                battery_alerts: 0,
+                last_charging: None,
                 last_active: Instant::now(),
             },
         );
@@ -1223,7 +1448,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(e.render_lighting(start).is_empty());
+        assert!(e.render_lighting(start).idle.is_empty());
         let usb = e.controller(2).unwrap();
         assert_eq!(usb.output().lightbar, Rgb::BLACK);
 
@@ -1236,10 +1461,11 @@ mod tests {
         .unwrap();
         assert!(e
             .render_lighting(start + Duration::from_secs(9 * 60))
+            .idle
             .is_empty());
         let later = start + Duration::from_secs(10 * 60 + 1);
-        assert_eq!(e.render_lighting(later), vec![1]);
-        assert!(e.render_lighting(later).is_empty());
+        assert_eq!(e.render_lighting(later).idle, vec![1]);
+        assert!(e.render_lighting(later).idle.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1629,6 +1855,106 @@ mod tests {
         for id in ["a", "b", "c"] {
             assert_eq!(celebrating(id), team_of(id) == winners, "{id}");
         }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A DualSense USB report with this battery status byte (level in the
+    /// low nibble, charging state in the high one).
+    fn dualsense_battery(status: u8) -> [u8; 64] {
+        let mut r = dualsense_report(false);
+        r[1 + 52] = status;
+        r
+    }
+
+    #[test]
+    fn battery_alerts_flash_once_per_level() {
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        let c = e.controller(1).unwrap();
+        let mut now = Instant::now();
+        let mut tick = |status: u8, percent: u8| {
+            pad.push_report(&dualsense_battery(status));
+            wait_until(|| c.snapshot().battery.percent == percent);
+            now += Duration::from_secs(1);
+            e.render_lighting(now).notices
+        };
+        let kinds = |n: Vec<Notice>| n.into_iter().map(|n| n.kind).collect::<Vec<_>>();
+
+        assert!(tick(0x02, 25).is_empty());
+        // 15 %: one alert, not one per tick.
+        let n = tick(0x01, 15);
+        assert_eq!(kinds(n.clone()), [NoticeKind::LowBattery]);
+        assert_eq!(
+            (n[0].slot, n[0].percent, n[0].name.as_str()),
+            (1, 15, "DualSense")
+        );
+        assert!(tick(0x01, 15).is_empty());
+        // It flashes and vibrates.
+        let sig = e.shared.pads.lock().unwrap()["a"].signal.unwrap();
+        assert_eq!(sig.kind, SignalKind::LowBattery);
+        e.render_lighting(sig.started + Duration::from_millis(50));
+        assert!(c.output().rumble_strong > 0);
+        assert_ne!(c.output().lightbar, Rgb::BLACK);
+        e.render_lighting(sig.started + Duration::from_millis(300));
+        assert_eq!(c.output().lightbar, Rgb::BLACK);
+        assert_eq!(c.output().rumble_strong, 0);
+
+        // 5 %: the last alert.
+        assert_eq!(kinds(tick(0x00, 5)), [NoticeKind::CriticalBattery]);
+        assert!(tick(0x00, 5).is_empty());
+        // Charging resets the alerts; done charging is announced once.
+        assert!(tick(0x13, 35).is_empty());
+        assert_eq!(kinds(tick(0x20, 100)), [NoticeKind::Charged]);
+        assert!(tick(0x20, 100).is_empty());
+        // Unplugged and low again: alerted again.
+        assert_eq!(kinds(tick(0x01, 15)), [NoticeKind::LowBattery]);
+
+        // Turned off in the settings: nothing.
+        e.update_settings(|s| {
+            s.notifications.low_battery = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(tick(0x13, 35).is_empty());
+        assert!(tick(0x00, 5).is_empty());
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn disconnections_are_announced_unless_on_purpose() {
+        let (e, hid, _virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        let b = hid.add(Model::DualShock4, Transport::Bluetooth, "b");
+        let pro = hid.add(Model::SwitchPro, Transport::Bluetooth, "c");
+        e.poll_once();
+        e.update_settings(|s| {
+            s.controller_names.insert("b".into(), "Léo".into());
+            Ok(())
+        })
+        .unwrap();
+        // P2's light is on: the others will flash in its color.
+        e.render_lighting(Instant::now());
+        let p2_color = e.controller(2).unwrap().output().lightbar;
+
+        b.disconnect();
+        let (_, notices) = e.poll_with_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            (notices[0].kind, notices[0].slot, notices[0].name.as_str()),
+            (NoticeKind::Disconnected, 2, "Léo")
+        );
+        let sig = e.shared.pads.lock().unwrap()["a"].signal.unwrap();
+        assert_eq!((sig.kind, sig.color), (SignalKind::Disconnected, p2_color));
+
+        // Switched off from the app: no announcement.
+        assert_eq!(e.power_off(2), Ok(()));
+        pro.disconnect();
+        let (events, notices) = e.poll_with_notices();
+        assert_eq!(events.len(), 1);
+        assert!(notices.is_empty());
         e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }

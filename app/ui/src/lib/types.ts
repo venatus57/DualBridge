@@ -126,6 +126,22 @@ export interface Party {
   members: Record<string, number>;
 }
 
+/** Alerts shown on the controllers (`settings::Notifications`). */
+export interface Notifications {
+  low_battery: boolean;
+  disconnect: boolean;
+  charged: boolean;
+  vibrate: boolean;
+}
+
+/** Something that happened to a controller, from the `notice` event. */
+export interface Notice {
+  kind: "low_battery" | "critical_battery" | "charged" | "disconnected";
+  slot: number;
+  name: string;
+  percent: number;
+}
+
 export interface Settings {
   version: number;
   language: string | null;
@@ -145,6 +161,7 @@ export interface Settings {
   controller_names: Record<string, string>;
   controller_lighting: Record<string, LightingConfig>;
   party: Party;
+  notifications: Notifications;
 }
 
 /** Why a controller could not be switched off (from `power_off_controller`). */
@@ -234,6 +251,7 @@ export interface PreferencesPatch {
   check_updates?: boolean;
   battery_saver?: boolean;
   idle_off_minutes?: number;
+  notifications?: Notifications;
 }
 
 /** A newer release found on GitHub. */

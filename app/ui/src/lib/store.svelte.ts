@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { defaultSettings } from "./defaults";
 import { locale, setLanguage, t } from "./i18n.svelte";
-import type { ControllerView, LightingConfig, Overview, Profile, Settings, UpdateInfo } from "./types";
+import type { ControllerView, LightingConfig, Notice, Overview, Profile, Settings, UpdateInfo } from "./types";
 
 export type Page = "controllers" | "party" | "lighting" | "profiles" | "settings";
 
@@ -71,6 +71,18 @@ export function toast(text: string, error = false) {
 export function dismissToast() {
   clearTimeout(toastTimer);
   app.toast = null;
+}
+
+const NOTICE_TEXT = {
+  low_battery: "notice.lowBattery",
+  critical_battery: "notice.criticalBattery",
+  charged: "notice.charged",
+  disconnected: "notice.disconnected",
+} as const;
+
+/** A controller alert, also shown in the app. Warnings stay longer. */
+function showNotice(n: Notice) {
+  toast(t(NOTICE_TEXT[n.kind], { slot: n.slot, name: n.name, p: n.percent }), n.kind !== "charged");
 }
 
 let trayLanguage = "";
@@ -182,6 +194,7 @@ export async function init() {
   await api.onConflicts((programs) => {
     if (app.overview) app.overview.conflicts = programs;
   });
+  await api.onNotice(showNotice);
   app.ready = true;
 }
 

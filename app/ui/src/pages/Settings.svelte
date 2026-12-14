@@ -60,6 +60,35 @@
       </div>
 
       <div class="card stack">
+        <h2>{t("settings.alerts")}</h2>
+        <p class="hint">{t("settings.alerts.hint")}</p>
+        <Toggle
+          label={t("settings.alerts.lowBattery")}
+          hint={t("settings.alerts.lowBattery.hint")}
+          checked={s.notifications.low_battery}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, low_battery: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.disconnect")}
+          hint={t("settings.alerts.disconnect.hint")}
+          checked={s.notifications.disconnect}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, disconnect: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.charged")}
+          hint={t("settings.alerts.charged.hint")}
+          checked={s.notifications.charged}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, charged: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.vibrate")}
+          hint={t("settings.alerts.vibrate.hint")}
+          checked={s.notifications.vibrate}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, vibrate: v } }))}
+        />
+      </div>
+
+      <div class="card stack">
         <h2>{t("settings.battery")}</h2>
         <Toggle
           label={t("settings.batterySaver")}

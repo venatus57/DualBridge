@@ -9,6 +9,7 @@ import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
   ControllerView,
   LightingConfig,
+  Notice,
   Overview,
   Party,
   PreferencesPatch,
@@ -21,6 +22,8 @@ export interface Api {
   getOverview(): Promise<Overview>;
   onControllers(cb: (list: ControllerView[]) => void): Promise<() => void>;
   onConflicts(cb: (programs: string[]) => void): Promise<() => void>;
+  /** Battery alerts and disconnections (the controllers flash on their own). */
+  onNotice(cb: (notice: Notice) => void): Promise<() => void>;
   saveProfile(profile: Profile, previousName: string | null): Promise<Settings>;
   deleteProfile(name: string): Promise<Settings>;
   assignProfile(identity: string, profile: string): Promise<Settings>;
@@ -66,6 +69,7 @@ const tauriApi: Api = {
   getOverview: () => invoke("get_overview"),
   onControllers: (cb) => listen<ControllerView[]>("controllers", (e) => cb(e.payload)),
   onConflicts: (cb) => listen<string[]>("conflicts", (e) => cb(e.payload)),
+  onNotice: (cb) => listen<Notice>("notice", (e) => cb(e.payload)),
   saveProfile: (profile, previousName) => invoke("save_profile", { profile, previousName }),
   deleteProfile: (name) => invoke("delete_profile", { name }),
   assignProfile: (identity, profile) => invoke("assign_profile", { identity, profile }),
@@ -244,6 +248,9 @@ function createDemoApi(): Api {
       };
     },
     async onConflicts() {
+      return () => {};
+    },
+    async onNotice() {
       return () => {};
     },
     async onControllers(cb) {

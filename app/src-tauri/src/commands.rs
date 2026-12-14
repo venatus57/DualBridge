@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::{ControllerView, Engine};
 use crate::party::Party;
-use crate::settings::Settings;
+use crate::settings::{Notifications, Settings};
 use crate::update::{self, UpdateInfo};
 
 type EngineState<'a> = State<'a, Arc<Engine>>;
@@ -205,6 +205,7 @@ pub struct PreferencesPatch {
     pub battery_saver: Option<bool>,
     pub idle_off_minutes: Option<u32>,
     pub check_updates: Option<bool>,
+    pub notifications: Option<Notifications>,
 }
 
 #[tauri::command(async)]
@@ -236,6 +237,9 @@ pub fn set_preferences(engine: EngineState, patch: PreferencesPatch) -> Result<S
         }
         if let Some(v) = patch.check_updates {
             s.check_updates = v;
+        }
+        if let Some(v) = patch.notifications {
+            s.notifications = v;
         }
         Ok(())
     })?;

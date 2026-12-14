@@ -101,6 +101,7 @@ export function defaultSettings(): Settings {
     controller_names: {},
     controller_lighting: {},
     party: defaultParty(),
+    notifications: { low_battery: true, disconnect: true, charged: true, vibrate: true },
   };
 }
 

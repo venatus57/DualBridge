@@ -71,6 +71,16 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       controller refuses it).
 - [ ] DualSense: a very short tap on the mute button still toggles the mic LED.
 
+## Alerts on the controller
+
+- [ ] At 15 % battery (on battery), the controller flashes orange twice and
+      vibrates twice, once; at 5 %, three red flashes and vibrations.
+- [ ] Charging until full: the controller glows green once (no vibration).
+- [ ] A controller that drops (battery empty, out of range): the others
+      flash twice in its color and the app says which one left. Switching it
+      off from the app shows nothing.
+- [ ] With "Vibrate" off, alerts only flash.
+
 ## Party mode
 
 - [ ] "Draw teams": every controller flashes three times in its team's color
