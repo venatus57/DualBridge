@@ -15,6 +15,9 @@
 //! - [`switch`]: the Nintendo Switch Pro Controller protocol
 //! - [`touchpad`]: the touchpad as a mouse (pointer, scrolling, clicks)
 //! - [`haptics`]: smart vibrations that answer the player's actions
+//! - [`games`]: which game is played and its genre, from its executable
+//! - [`steam`]: what Steam's own files say about an installed game
+//! - [`learn`]: how the player uses each input, to fit the vibrations
 //!
 //! The parsing and building functions never allocate: they work on caller
 //! provided buffers so they can run on the latency-critical input thread.
@@ -23,13 +26,16 @@ pub mod calibration;
 pub mod color;
 pub mod crc;
 pub mod device;
+pub mod games;
 pub mod haptics;
 pub mod input;
+pub mod learn;
 pub mod lighting;
 pub mod mapping;
 pub mod output;
 pub mod profile;
 pub mod state;
+pub mod steam;
 pub mod switch;
 pub mod touchpad;
 

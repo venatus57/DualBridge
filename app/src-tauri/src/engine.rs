@@ -18,13 +18,14 @@
 //! their own [`PadSink`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dualbridge_core::calibration::CalibratedMotion;
-use dualbridge_core::haptics::{self, ActionHaptics, HapticMap, KnownGame};
+use dualbridge_core::haptics::{self, ActionHaptics, HapticMap, HapticStyle};
+use dualbridge_core::learn::{UsageRecorder, UsageStats};
 use dualbridge_core::lighting::{slot_color, LightingContext};
 use dualbridge_core::mapping::{Mapper, XInputState};
 use dualbridge_core::output::{OutputState, PlayerLedBrightness, PlayerLeds, TriggerEffect};
@@ -42,6 +43,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::counter::{CounterInput, CounterView, PressCounter};
+use crate::games::{GameLibrary, GameView, Games};
 use crate::history::{self, HistoryView, InputHistory};
 use crate::party;
 use crate::phones::{self, PhoneHost, PhoneServer, PhoneStyle, PhoneView};
@@ -58,6 +60,10 @@ const IDLE_FRAME: Duration = Duration::from_millis(250);
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// How often to look for conflicting programs (DS4Windows...).
 const CONFLICTS_EVERY: Duration = Duration::from_secs(5);
+/// How often an input thread hands over how its controller is used.
+const USAGE_HANDOFF: Duration = Duration::from_millis(500);
+/// How often the games played are saved while playing.
+const SAVE_GAMES_EVERY: Duration = Duration::from_secs(120);
 
 /// Connected controllers with their 1-based slots.
 type Roster = Arc<Vec<(u8, Arc<ControllerShared>)>>;
@@ -371,6 +377,11 @@ struct PadSink {
     action_sent: u32,
     /// The output was busy then: hand it again at the next report.
     action_pending: bool,
+    /// How the player uses each input (for the `auto` vibrations), handed
+    /// to the engine every [`USAGE_HANDOFF`].
+    recorder: UsageRecorder,
+    usage: Arc<Mutex<UsageStats>>,
+    usage_handed: Instant,
 }
 
 impl InputSink for PadSink {
@@ -398,6 +409,15 @@ impl InputSink for PadSink {
         self.mute_down = mute;
         self.counter
             .record(&mut self.counter_input, state.buttons, now);
+        // How the player plays: counted here, handed over now and then,
+        // never waiting for the engine (it is taken only once handed).
+        self.recorder.update(state, now);
+        if now.saturating_duration_since(self.usage_handed) >= USAGE_HANDOFF {
+            if let Ok(mut usage) = self.usage.try_lock() {
+                usage.add(&self.recorder.take());
+                self.usage_handed = now;
+            }
+        }
         let mut state = *state;
         if let Some(mouse) = self.mouse.as_mut() {
             let click = state.buttons.contains(Buttons::TOUCHPAD);
@@ -478,6 +498,8 @@ struct PadLinks {
     /// Mouse shortcut presses already taken into account.
     mouse_toggles_seen: u32,
     counter: Arc<PressCounter>,
+    /// How the controller was used since the hotplug thread last looked.
+    usage: Arc<Mutex<UsageStats>>,
 }
 
 struct EngineShared {
@@ -520,9 +542,12 @@ struct EngineShared {
     /// Press counters, by controller identity. They outlive connections, so
     /// a count survives a controller reconnecting.
     counters: Mutex<HashMap<String, Arc<PressCounter>>>,
-    /// The game being played, when DualBridge recognizes it: the "auto"
-    /// vibration style follows it.
-    known_game: Mutex<Option<KnownGame>>,
+    /// The games played, and the one in front: the "auto" vibration style
+    /// follows it. Taken after `settings` and `game_profile`, before
+    /// `pads`.
+    games: Mutex<Games>,
+    /// Held while `games.json` is written, so writes never interleave.
+    games_saving: Mutex<()>,
 }
 
 /// Phones (as seen by the UI): whether they can join, the link and its QR
@@ -718,6 +743,11 @@ fn is_own_executable(exe: &str) -> bool {
         .is_some_and(|own| own.eq_ignore_ascii_case(file))
 }
 
+/// Where the games played are saved: next to the settings.
+fn games_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("games.json")
+}
+
 /// Is someone touching the controller? Any button, a stick pushed away from
 /// the center, or a trigger pressed (small resting noise is ignored).
 fn is_touched(s: &ControllerState) -> bool {
@@ -814,6 +844,7 @@ impl Engine {
         demo: bool,
     ) -> Arc<Engine> {
         let settings = Settings::load(&settings_path);
+        let library = GameLibrary::load(&games_path(&settings_path));
         let shared = Arc::new(EngineShared {
             settings: Mutex::new(settings),
             saving: Mutex::new(()),
@@ -834,7 +865,8 @@ impl Engine {
             phones: Mutex::new(None),
             phones_changed: AtomicBool::new(false),
             counters: Mutex::new(HashMap::new()),
-            known_game: Mutex::new(None),
+            games: Mutex::new(Games::new(library)),
+            games_saving: Mutex::new(()),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -873,6 +905,8 @@ impl Engine {
 
     fn run_hotplug(&self, app: &AppHandle) {
         let mut last_conflicts: Option<Instant> = None;
+        let mut last_game: Option<GameView> = None;
+        let mut games_saved = Instant::now();
         while !self.stopping() {
             let now = Instant::now();
             let (events, notices) = self.poll_with_notices();
@@ -882,8 +916,18 @@ impl Engine {
             for n in notices {
                 let _ = app.emit("notice", n);
             }
-            if self.check_foreground() {
-                let _ = app.emit("game", self.known_game());
+            // What the controllers did goes to the game they played, before
+            // following the one in front now.
+            self.learn(now);
+            let switched = self.check_foreground();
+            let game = self.game();
+            if game != last_game {
+                let _ = app.emit("game", &game);
+                last_game = game;
+            }
+            if switched || now.saturating_duration_since(games_saved) >= SAVE_GAMES_EVERY {
+                games_saved = now;
+                self.save_games();
             }
             if last_conflicts.is_none_or(|t| now - t >= CONFLICTS_EVERY) {
                 last_conflicts = Some(now);
@@ -1196,8 +1240,8 @@ impl Engine {
     }
 
     /// Follows the program in the foreground: the profile of its game (with
-    /// automatic switching on) and the vibration style of a game DualBridge
-    /// recognizes. Returns whether the recognized game changed.
+    /// automatic switching on) and the game itself, which the `auto`
+    /// vibrations follow. Returns whether the game changed.
     fn check_foreground(&self) -> bool {
         let exe = crate::foreground::foreground_executable();
         let matched = exe.as_deref().and_then(|exe| {
@@ -1214,27 +1258,134 @@ impl Engine {
             *game = matched;
             changed
         };
-        // With DualBridge itself in front (being set up), the game stays the
-        // one just played, so its vibrations can be tried right away.
-        let game_changed = match exe.as_deref() {
-            Some(exe) if is_own_executable(exe) => false,
-            exe => {
-                let known = exe.and_then(haptics::known_game);
-                let mut game = self.shared.known_game.lock().unwrap();
-                let changed = *game != known;
-                *game = known;
-                changed
-            }
-        };
-        if profile_changed || game_changed {
+        let game_changed = self.follow_game(exe.as_deref());
+        if profile_changed && !game_changed {
             self.apply_profiles();
         }
         game_changed
     }
 
-    /// The game being played, when DualBridge recognizes it.
-    pub fn known_game(&self) -> Option<KnownGame> {
-        *self.shared.known_game.lock().unwrap()
+    /// Follows the game in front (the `auto` vibrations follow it). A
+    /// program never seen is looked at on a thread of its own, and followed
+    /// once known (a second later). Applies the profiles and returns `true`
+    /// when the game changed.
+    fn follow_game(&self, exe: Option<&str>) -> bool {
+        let followed = {
+            let mut games = self.shared.games.lock().unwrap();
+            match exe {
+                // DualBridge itself, being set up: the game stays the one
+                // just played, so its vibrations can be tried right away.
+                Some(exe) if is_own_executable(exe) => {
+                    games.step_aside();
+                    crate::games::Followed::default()
+                }
+                exe => games.follow(exe, crate::games::unix_now()),
+            }
+        };
+        if let Some(exe) = followed.identify {
+            self.identify_later(exe);
+        }
+        if followed.changed {
+            self.apply_profiles();
+        }
+        followed.changed
+    }
+
+    /// Looks at a program never seen, on a thread of its own: it reads
+    /// files (its version information, the Steam library it comes from).
+    fn identify_later(&self, exe: String) {
+        let shared = self.shared.clone();
+        let looked = exe.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dualbridge-games".into())
+            .spawn(move || {
+                // A file that breaks the parser makes it "not a game", it
+                // does not stop the looking.
+                let guess = std::panic::catch_unwind(|| crate::games::identify(&exe))
+                    .ok()
+                    .flatten();
+                shared.games.lock().unwrap().identified(&exe, guess);
+            });
+        if spawned.is_err() {
+            // Not looked at: not a game for now, rather than asked again
+            // every second.
+            self.shared.games.lock().unwrap().identified(&looked, None);
+        }
+    }
+
+    /// Hands what the controllers did since the last call to the game in
+    /// front, and fits its `auto` vibrations to it now and then (applied
+    /// at once). Returns whether they changed.
+    fn learn(&self, now: Instant) -> bool {
+        let mut play = UsageStats::default();
+        for links in self.shared.pads.lock().unwrap().values() {
+            play.add(&std::mem::take(&mut *links.usage.lock().unwrap()));
+        }
+        let changed = {
+            let mut games = self.shared.games.lock().unwrap();
+            games.add_play(&play);
+            games.fit(now)
+        };
+        if changed {
+            self.apply_profiles();
+        }
+        changed
+    }
+
+    /// Saves the games played, if they changed (a small file).
+    fn save_games(&self) {
+        let _saving = self.shared.games_saving.lock().unwrap();
+        let json = {
+            let mut games = self.shared.games.lock().unwrap();
+            if !std::mem::take(&mut games.dirty) {
+                return;
+            }
+            games.library.to_json()
+        };
+        if crate::games::write(&games_path(&self.settings_path), &json).is_err() {
+            // Tried again later.
+            self.shared.games.lock().unwrap().dirty = true;
+        }
+    }
+
+    /// The game being played, as the UI shows it.
+    pub fn game(&self) -> Option<GameView> {
+        self.shared.games.lock().unwrap().current_view()
+    }
+
+    /// Every game played, the one being played first.
+    pub fn games(&self) -> Vec<GameView> {
+        self.shared.games.lock().unwrap().list()
+    }
+
+    /// Changes a game (the player's choice of style, learning over, or
+    /// forgotten), then applies and saves it.
+    fn change_game(
+        &self,
+        f: impl FnOnce(&mut Games) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let changed = f(&mut self.shared.games.lock().unwrap())?;
+        if changed {
+            self.apply_profiles();
+        }
+        self.save_games();
+        Ok(())
+    }
+
+    /// The style a game's vibrations follow: a ready-made one, off, or
+    /// `None` for its genre's.
+    pub fn set_game_style(&self, key: &str, style: Option<HapticStyle>) -> Result<(), String> {
+        self.change_game(|g| g.choose(key, style))
+    }
+
+    /// Learns how a game is played from scratch.
+    pub fn relearn_game(&self, key: &str) -> Result<(), String> {
+        self.change_game(|g| g.relearn(key))
+    }
+
+    /// Forgets a game (looked at again if it is still in front).
+    pub fn forget_game(&self, key: &str) -> Result<(), String> {
+        self.change_game(|g| g.forget(key))
     }
 
     /// Updates the list of conflicting programs; `true` if it changed.
@@ -1414,13 +1565,13 @@ impl Engine {
     pub fn apply_profiles(&self) {
         let settings = self.shared.settings.lock().unwrap();
         let game = self.shared.game_profile.lock().unwrap().clone();
-        let style = self.known_game().map(|g| g.style);
+        let effects = self.shared.current_effects();
         let pads = self.shared.pads.lock().unwrap();
         for (identity, links) in pads.iter() {
             let p = settings.profile_for(identity, game.as_deref());
             links
                 .mapper
-                .set(p.mapping.compile(), p.haptics.compile(style));
+                .set(p.mapping.compile(), p.haptics.compile(effects.as_ref()));
             links.rumble.set_profile(p);
             links.mouse.set(
                 settings.touch_mouse.contains(identity),
@@ -1794,10 +1945,18 @@ impl Engine {
         let mut manager = self.manager.lock().unwrap();
         manager.shutdown();
         self.publish_roster(&manager);
+        drop(manager);
+        self.save_games();
     }
 }
 
 impl EngineShared {
+    /// The `auto` effects of the game being played.
+    fn current_effects(&self) -> Option<haptics::AutoEffects> {
+        let games = self.games.lock().unwrap();
+        games.current.as_ref().map(|g| g.effects)
+    }
+
     /// Called by the manager (engine thread) when a controller connects.
     fn create_controller(&self, info: &DeviceInfo) -> (Box<dyn InputSink>, OutputState) {
         let identity = info.identity().to_string();
@@ -1813,10 +1972,8 @@ impl EngineShared {
             );
             (p, out)
         };
-        let haptic_map = {
-            let style = self.known_game.lock().unwrap().map(|g| g.style);
-            profile.haptics.compile(style)
-        };
+        let haptic_map = profile.haptics.compile(self.current_effects().as_ref());
+        let usage = Arc::new(Mutex::new(UsageStats::default()));
         let cell = Arc::new(MapperCell::default());
         cell.set(profile.mapping.compile(), haptic_map);
         let rumble = Arc::new(RumbleLink::default());
@@ -1872,6 +2029,7 @@ impl EngineShared {
                 has_mouse: mouse.is_some(),
                 mouse_toggles_seen: 0,
                 counter: counter.clone(),
+                usage: usage.clone(),
             },
         );
         let sink = PadSink {
@@ -1897,6 +2055,9 @@ impl EngineShared {
             rumble,
             action_sent: 0,
             action_pending: false,
+            recorder: UsageRecorder::new(),
+            usage,
+            usage_handed: Instant::now(),
         };
         (Box::new(sink), output)
     }
@@ -1931,6 +2092,14 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Brings a game to the front, and waits until it is known.
+    fn play(e: &Engine, exe: &str) {
+        wait_until(|| {
+            e.follow_game(Some(exe));
+            e.game().is_some()
+        });
     }
 
     #[test]
@@ -2622,8 +2791,8 @@ mod tests {
 
         // Brawlhalla: holding the heavy attack charges it with a growing
         // hum, releasing it hits, then it stops.
-        *e.shared.known_game.lock().unwrap() = haptics::known_game("Brawlhalla.exe");
-        e.apply_profiles();
+        play(&e, r"C:\Games\Brawlhalla\Brawlhalla.exe");
+        assert_eq!(e.game().unwrap().name, "Brawlhalla");
         until(CIRCLE, &|o| o.rumble_strong > 0);
         until(CIRCLE, &|o| o.rumble_strong > 60);
         until(0, &|o| o.rumble_strong > 130);
@@ -2657,6 +2826,100 @@ mod tests {
             assert_eq!(c.output().rumble_strong, 100);
         }
         e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn learns_how_each_game_is_played() {
+        use crate::games::FIT_EVERY;
+        use dualbridge_core::haptics::HapticEffect;
+        const CROSS: u8 = 0x20;
+        const SQUARE: u8 = 0x10;
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        let c = e.controller(1).unwrap();
+        let neutral = ds_report(0, 0, None);
+        // Reports keep coming, as from a real controller, while the engine
+        // learns, until `f` holds.
+        let mut later = Instant::now();
+        let mut learn_until = |f: &dyn Fn() -> bool| {
+            wait_until(|| {
+                pad.push_report(&neutral);
+                later += FIT_EVERY;
+                e.learn(later);
+                f()
+            })
+        };
+
+        // A game never seen: its name tells its genre.
+        let ninja = r"E:\Jeux\Ninja Brawl\NinjaBrawl.exe";
+        play(&e, ninja);
+        let game = e.game().unwrap();
+        assert_eq!(game.name, "Ninja Brawl");
+        assert_eq!(game.detected, Some(HapticStyle::Fighting));
+        assert_eq!(game.effects.get("cross"), Some(&HapticEffect::Tap));
+        assert!(!game.saved);
+
+        // The player mashes cross: it knocks instead of ticking, and the
+        // game is saved with how it is played.
+        for _ in 0..12 {
+            pad.push_report(&ds_report(CROSS, 0, None));
+            pad.push_report(&neutral);
+        }
+        learn_until(&|| e.game().unwrap().effects.get("cross") == Some(&HapticEffect::Punch));
+        let game = e.game().unwrap();
+        assert_eq!(game.adapted, ["cross"]);
+        assert!(game.saved && game.learned > 0);
+        e.save_games();
+        let saved = GameLibrary::load(&games_path(&e.settings_path));
+        assert_eq!(saved.games[&game.key].usage.input("cross").presses, 12);
+
+        // The player's choice: no vibrations in this game.
+        e.set_game_style(&game.key, Some(HapticStyle::Off)).unwrap();
+        assert!(e.game().unwrap().effects.is_empty());
+        wait_until(|| {
+            pad.push_report(&neutral);
+            c.output().rumble_strong == 0 && c.output().rumble_weak == 0
+        });
+        for _ in 0..10 {
+            pad.push_report(&ds_report(CROSS, 0, None));
+            std::thread::sleep(Duration::from_millis(2));
+            pad.push_report(&neutral);
+            assert_eq!(c.output().rumble_strong, 0);
+        }
+        e.set_game_style(&game.key, None).unwrap();
+        let learned = e.game().unwrap().learned;
+
+        // DualBridge in front: the game stays, but what the controllers do
+        // there is not how it is played.
+        let own = std::env::current_exe().unwrap();
+        assert!(!e.follow_game(own.to_str()));
+        assert_eq!(e.game().unwrap().key, game.key);
+        for _ in 0..12 {
+            pad.push_report(&ds_report(SQUARE, 0, None));
+            pad.push_report(&neutral);
+        }
+        let start = Instant::now();
+        learn_until(&|| start.elapsed() > USAGE_HANDOFF * 2);
+        assert_eq!(e.game().unwrap().learned, learned);
+
+        // Not a game: nothing follows it.
+        assert!(e.follow_game(Some(r"C:\Program Files\Mozilla Firefox\firefox.exe")));
+        assert!(e.game().is_none());
+        e.shutdown();
+
+        // Known at once after a restart.
+        let again = Engine::new(
+            Box::new(MockBackend::default()),
+            Box::new(MockVirtualBackend::default()),
+            e.settings_path.clone(),
+            false,
+        );
+        assert!(again.follow_game(Some(ninja)));
+        assert_eq!(again.game().unwrap().learned, learned);
+        assert_eq!(again.games()[0].name, "Ninja Brawl");
+        again.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 

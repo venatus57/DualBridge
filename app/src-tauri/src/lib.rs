@@ -6,6 +6,7 @@ mod demo;
 mod elevate;
 mod engine;
 mod foreground;
+mod games;
 mod history;
 mod party;
 mod phones;
@@ -195,6 +196,10 @@ pub fn run() {
             commands::counter_capture,
             commands::counter_reset,
             commands::haptics_catalog,
+            commands::list_games,
+            commands::set_game_style,
+            commands::relearn_game,
+            commands::forget_game,
             commands::set_party,
             commands::set_party_team_count,
             commands::reset_party_scores,
