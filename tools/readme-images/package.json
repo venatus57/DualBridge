@@ -1,0 +1,11 @@
+{
+  "name": "dualbridge-readme-images",
+  "private": true,
+  "description": "Screenshots and banners for the README, taken from the browser demo of the app",
+  "scripts": {
+    "shots": "node shots.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

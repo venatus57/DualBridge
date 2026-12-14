@@ -855,7 +855,7 @@ const fr: Record<Key, string> = {
   "profiles.digitalThreshold": "Poussée nécessaire",
   "profiles.digitalThreshold.hint": "Jusqu'où pousser le stick pour qu'une direction compte.",
   "profiles.rapid": "Déclenchement rapide",
-  "profiles.rapid.hint": "Comme les claviers gaming : une direction s'active dès que tu pousses un peu le stick, et se relâche dès que tu relâches un peu, où que soit le stick. Dashs et demi-tours plus rapides.",
+  "profiles.rapid.hint": "Comme les claviers gaming : une direction s'active dès que vous poussez un peu le stick, et se relâche dès que vous relâchez un peu, où que soit le stick. Dashs et demi-tours plus rapides.",
   "profiles.rapidSensitivity": "Sensibilité",
   "profiles.rapidSensitivity.hint": "Mouvement nécessaire pour appuyer ou relâcher. Plus bas = plus rapide, plus haut = moins d'appuis involontaires.",
   "profiles.diagonalWidth": "Zones des diagonales",
