@@ -9,7 +9,10 @@ use std::thread::JoinHandle;
 use dualbridge_core::mapping::XInputState;
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
 
-use crate::{BackendStatus, RumbleCallback, VirtualBackend, VirtualError, VirtualPad};
+use crate::mouse::SendInputMouse;
+use crate::{
+    BackendStatus, RumbleCallback, VirtualBackend, VirtualError, VirtualMouse, VirtualPad,
+};
 
 #[derive(Default)]
 pub struct VigemBackend {
@@ -56,6 +59,10 @@ impl VirtualBackend for VigemBackend {
             target: Some(target),
             notifications,
         }))
+    }
+
+    fn create_mouse(&mut self) -> Result<Box<dyn VirtualMouse>, VirtualError> {
+        Ok(Box::new(SendInputMouse))
     }
 }
 

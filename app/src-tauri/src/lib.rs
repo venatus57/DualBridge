@@ -1,6 +1,7 @@
 //! DualBridge desktop app (Tauri 2).
 
 mod commands;
+mod counter;
 mod demo;
 mod elevate;
 mod engine;
@@ -189,6 +190,11 @@ pub fn run() {
             commands::assign_profile,
             commands::rename_controller,
             commands::set_controller_lighting,
+            commands::set_touch_mouse,
+            commands::counter_set,
+            commands::counter_capture,
+            commands::counter_reset,
+            commands::haptics_catalog,
             commands::set_party,
             commands::set_party_team_count,
             commands::reset_party_scores,

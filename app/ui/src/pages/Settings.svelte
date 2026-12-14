@@ -3,6 +3,7 @@
   import { api } from "../lib/api";
   import Icon from "../lib/components/Icon.svelte";
   import PageHeader from "../lib/components/PageHeader.svelte";
+  import Slider from "../lib/components/Slider.svelte";
   import Toggle from "../lib/components/Toggle.svelte";
   import { LANGUAGES, t } from "../lib/i18n.svelte";
   import { app, change, checkForUpdate, refreshOverview } from "../lib/store.svelte";
@@ -33,6 +34,22 @@
     return () => clearInterval(id);
   });
 
+  // Saved once the slider rests, not at every step of the drag; a saved value
+  // coming back meanwhile doesn't pull the knob back.
+  let mouseSpeed = $state(1);
+  let speedTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const saved = s.touch_mouse_speed;
+    if (speedTimer === undefined) mouseSpeed = saved;
+  });
+  function setMouseSpeed(v: number) {
+    clearTimeout(speedTimer);
+    speedTimer = setTimeout(() => {
+      speedTimer = undefined;
+      change(api.setPreferences({ touch_mouse_speed: v }));
+    }, 250);
+  }
+
   const REPO = "https://github.com/venatus57/DualBridge";
 </script>
 
@@ -58,6 +75,25 @@
         <Toggle label={t("settings.startMinimized")} checked={s.start_minimized} onchange={(v) => change(api.setPreferences({ start_minimized: v }))} />
         <Toggle label={t("settings.autoProfile")} checked={s.auto_profile_switch} onchange={(v) => change(api.setPreferences({ auto_profile_switch: v }))} />
       </div>
+
+      <!-- The mouse is moved through Windows only. -->
+      {#if o?.platform === "windows"}
+        <div class="card stack">
+          <h2>{t("settings.touchMouse")}</h2>
+          <p class="hint">{t("settings.touchMouse.hint")}</p>
+          <Slider
+            label={t("settings.touchMouse.speed")}
+            bind:value={mouseSpeed}
+            min={0.2}
+            max={4}
+            step={0.1}
+            format={(v) => `×${v.toFixed(1)}`}
+            left={t("settings.touchMouse.slow")}
+            right={t("settings.touchMouse.fast")}
+            onchange={setMouseSpeed}
+          />
+        </div>
+      {/if}
 
       <div class="card stack">
         <h2>{t("settings.alerts")}</h2>

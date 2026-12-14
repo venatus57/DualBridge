@@ -9,6 +9,9 @@ import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
   BtDevice,
   ControllerView,
+  CounterView,
+  HapticsCatalog,
+  KnownGame,
   LightingConfig,
   HistoryView,
   Notice,
@@ -58,6 +61,17 @@ export interface Api {
   resetLatency(slot: number): Promise<void>;
   /** A controller's last inputs, for the fighting-game input display. */
   inputHistory(identity: string): Promise<HistoryView | null>;
+  /** Makes a controller's touchpad move the mouse, or be a button again. */
+  setTouchMouse(identity: string, on: boolean): Promise<Settings>;
+  /** Counts presses of a button (by name) from zero; null stops counting. */
+  counterSet(identity: string, button: string | null): Promise<void>;
+  /** Counts the next button pressed on the controller, from zero. */
+  counterCapture(identity: string): Promise<void>;
+  counterReset(identity: string): Promise<void>;
+  /** The ready-made vibration styles and the games recognized. */
+  hapticsCatalog(): Promise<HapticsCatalog>;
+  /** The recognized game changed (null: none). */
+  onGame(cb: (game: KnownGame | null) => void): Promise<() => void>;
   previewLighting(lighting: LightingConfig, slot: number, batteryPercent: number, durationMs: number, fps: number): Promise<string[]>;
   installDriver(driver: "vigembus" | "hidhide"): Promise<void>;
   /** Controllers in pairing mode nearby, and paired ones (takes ~6 s). Rejects with a `PairError`. */
@@ -113,6 +127,12 @@ const tauriApi: Api = {
   onUpdateProgress: (cb) => listen<number>("update-progress", (e) => cb(e.payload)),
   resetLatency: (slot) => invoke("reset_latency", { slot }),
   inputHistory: (identity) => invoke("input_history", { identity }),
+  setTouchMouse: (identity, on) => invoke("set_touch_mouse", { identity, on }),
+  counterSet: (identity, button) => invoke("counter_set", { identity, button }),
+  counterCapture: (identity) => invoke("counter_capture", { identity }),
+  counterReset: (identity) => invoke("counter_reset", { identity }),
+  hapticsCatalog: () => invoke("haptics_catalog"),
+  onGame: (cb) => listen<KnownGame | null>("game", (e) => cb(e.payload)),
   previewLighting: (lighting, slot, batteryPercent, durationMs, fps) =>
     invoke("preview_lighting", { lighting, slot, batteryPercent, durationMs, fps }),
   installDriver: (driver) => invoke("install_driver", { driver }),
@@ -214,6 +234,29 @@ function demoRender(l: LightingConfig, t: number, slot: number, battery: number)
   return toHex(scale(c, l.brightness));
 }
 
+/** As `haptics::HapticStyle::preset` and `KNOWN_GAMES`, for the demo only. */
+const DEMO_HAPTICS: HapticsCatalog = {
+  presets: [
+    {
+      style: "fighting",
+      effects: [["cross", "tap"], ["square", "punch"], ["circle", "charge"], ["triangle", "double"], ["l1", "tap"], ["r1", "tap"], ["l2", "double"], ["r2", "double"], ["flick", "tap"]],
+    },
+    {
+      style: "shooter",
+      effects: [["r2", "burst"], ["l2", "tap"], ["r1", "punch"], ["l1", "tap"], ["cross", "tap"], ["square", "double"], ["triangle", "tap"], ["r3", "heavy"]],
+    },
+    {
+      style: "racing",
+      effects: [["r2", "engine"], ["l2", "engine"], ["cross", "tap"], ["square", "tap"], ["circle", "tap"], ["l1", "tap"], ["r1", "tap"]],
+    },
+    {
+      style: "light",
+      effects: ["cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2"].map((b) => [b, "tap"]),
+    },
+  ],
+  games: ["Brawlhalla", "Street Fighter 6", "Cuphead", "Hollow Knight", "Celeste", "Fall Guys", "Fortnite", "Apex Legends", "Overwatch 2", "Destiny 2", "Halo Infinite", "Forza Horizon 5", "Forza Horizon 4", "Trackmania"],
+};
+
 function createDemoApi(): Api {
   const settings: Settings = defaultSettings();
   const start = performance.now();
@@ -226,6 +269,30 @@ function createDemoApi(): Api {
   ] as const;
   // Add "?empty" to the URL to start with no controller.
   const order = location.search.includes("empty") ? [] : [0, 1, 2];
+
+  // Press counters, fed by the simulated inputs like the backend's.
+  type DemoCounter = { target: string | null; count: number; best: number; times: number[]; held: string[] };
+  const counters = new Map<string, DemoCounter>();
+  function countPresses(identity: string, t: number, buttons: string[]) {
+    const c = counters.get(identity);
+    if (!c) return;
+    const pressed = buttons.filter((b) => !c.held.includes(b));
+    c.held = buttons;
+    if (!pressed.length) return;
+    if (c.target === null) {
+      c.target = pressed[0];
+      return;
+    }
+    if (!pressed.includes(c.target)) return;
+    c.count++;
+    c.times = [...c.times.filter((x) => x > t - 1000), t];
+    c.best = Math.max(c.best, c.times.length);
+  }
+  function counterView(identity: string, t: number): CounterView | null {
+    const c = counters.get(identity);
+    if (!c) return null;
+    return { button: c.target, count: c.count, speed: c.times.filter((x) => x > t - 1000).length, best: c.best };
+  }
 
   // Input history, recorded from the simulated inputs like the backend does.
   const histories = new Map<string, HistoryView["entries"]>();
@@ -262,6 +329,7 @@ function createDemoApi(): Api {
       const names = ["cross", "circle", "square", "triangle", "l1", "r1", "dpad_up", "dpad_right"];
       const pressed = (s + i * 0.37) % 1.1 < 0.3 ? [names[Math.floor(s / 1.1 + i * 3) % names.length]] : [];
       record(identity, t, pressed, ax(Math.cos(s * 1.2 + i)), ax(Math.sin(s * 1.2 + i)));
+      countPresses(identity, t, pressed);
       return {
         slot,
         identity,
@@ -293,6 +361,8 @@ function createDemoApi(): Api {
         mic_muted: false,
         custom_lighting: identity in settings.controller_lighting,
         inputs: counts.get(identity) ?? 0,
+        touch_mouse: k.model === "switch_pro" ? null : settings.touch_mouse.includes(identity),
+        counter: counterView(identity, t),
       } satisfies ControllerView;
     });
   };
@@ -341,9 +411,10 @@ function createDemoApi(): Api {
         hidhide_installed: false,
         hidhide_error: null,
         platform: "windows",
-        version: "0.4.0",
+        version: "0.5.0",
         demo: true,
         active_game_profile: null,
+        known_game: { name: "Brawlhalla", style: "fighting" },
         conflicts: [],
       };
     },
@@ -446,9 +517,9 @@ function createDemoApi(): Api {
     async checkUpdate() {
       if (!location.search.includes("update")) return null;
       return {
-        version: "0.5.0",
+        version: "0.6.0",
         page: "https://github.com/venatus57/DualBridge/releases",
-        asset: { name: "DualBridge_0.5.0_x64-setup.exe", url: "", size: 1, sha256: null },
+        asset: { name: "DualBridge_0.6.0_x64-setup.exe", url: "", size: 1, sha256: null },
       };
     },
     async installUpdate() {
@@ -475,6 +546,28 @@ function createDemoApi(): Api {
     },
     async hideControllersNow() {},
     async resetLatency() {},
+    async setTouchMouse(identity, on) {
+      settings.touch_mouse = settings.touch_mouse.filter((id) => id !== identity);
+      if (on) settings.touch_mouse.push(identity);
+      return clone();
+    },
+    async counterSet(identity, button) {
+      if (button === null) counters.delete(identity);
+      else counters.set(identity, { target: button, count: 0, best: 0, times: [], held: [] });
+    },
+    async counterCapture(identity) {
+      counters.set(identity, { target: null, count: 0, best: 0, times: [], held: [] });
+    },
+    async counterReset(identity) {
+      const c = counters.get(identity);
+      if (c) Object.assign(c, { count: 0, best: 0, times: [] });
+    },
+    async hapticsCatalog() {
+      return DEMO_HAPTICS;
+    },
+    async onGame() {
+      return () => {};
+    },
     async inputHistory(identity) {
       const entries = histories.get(identity);
       return entries ? { now: Math.round(performance.now() - start), entries: entries.map((e) => ({ ...e })) } : null;

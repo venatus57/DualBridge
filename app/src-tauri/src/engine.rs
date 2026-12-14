@@ -24,21 +24,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dualbridge_core::calibration::CalibratedMotion;
+use dualbridge_core::haptics::{self, ActionHaptics, HapticMap, KnownGame};
 use dualbridge_core::lighting::{slot_color, LightingContext};
 use dualbridge_core::mapping::{Mapper, XInputState};
 use dualbridge_core::output::{OutputState, PlayerLedBrightness, PlayerLeds, TriggerEffect};
 use dualbridge_core::profile::{Profile, VirtualKind};
 use dualbridge_core::state::{Battery, Buttons, Charging, Touch};
+use dualbridge_core::touchpad::TouchMouse;
 use dualbridge_core::{ControllerState, Model, Rgb, Transport};
 use dualbridge_hid::bluetooth;
 use dualbridge_hid::latency::LatencyStats;
 use dualbridge_hid::manager::{ControllerManager, ManagerEvent};
 use dualbridge_hid::runtime::{ControllerShared, InputSink};
 use dualbridge_hid::{DeviceInfo, HidBackend};
-use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualPad};
+use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualMouse, VirtualPad};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::counter::{CounterInput, CounterView, PressCounter};
 use crate::history::{self, HistoryView, InputHistory};
 use crate::party;
 use crate::phones::{self, PhoneHost, PhoneServer, PhoneStyle, PhoneView};
@@ -59,27 +62,46 @@ const CONFLICTS_EVERY: Duration = Duration::from_secs(5);
 /// Connected controllers with their 1-based slots.
 type Roster = Arc<Vec<(u8, Arc<ControllerShared>)>>;
 
-/// The mapping used by an input thread, swappable without blocking it.
+/// What an input thread needs from its profile (the mapping and the action
+/// vibrations), swappable without blocking it.
 #[derive(Default)]
 pub struct MapperCell {
     version: AtomicU64,
-    mapper: Mutex<Mapper>,
+    config: Mutex<(Mapper, HapticMap)>,
 }
 
 impl MapperCell {
-    fn set(&self, m: Mapper) {
-        *self.mapper.lock().unwrap() = m;
+    fn set(&self, m: Mapper, h: HapticMap) {
+        *self.config.lock().unwrap() = (m, h);
         self.version.fetch_add(1, Ordering::Release);
     }
 }
 
-/// Routes game rumble (from the virtual pad) to the physical controller.
+/// Both motors in one value: strong << 8 | weak.
+fn pack_motors(strong: u8, weak: u8) -> u32 {
+    (strong as u32) << 8 | weak as u32
+}
+
+fn unpack_motors(v: u32) -> (u8, u8) {
+    ((v >> 8) as u8, v as u8)
+}
+
+/// Everything that makes a controller vibrate, mixed: the game (through its
+/// virtual pad), the player's own actions (smart vibrations) and the app's
+/// signals. Each source only stores its latest value; whoever changes one
+/// sends the mix.
 #[derive(Default)]
 struct RumbleLink {
     controller: OnceLock<Arc<ControllerShared>>,
     enabled: AtomicBool,
-    /// Strength in thousandths.
+    /// Game rumble strength in thousandths.
     strength: AtomicU32,
+    /// Weak game rumble is made strong enough to be felt.
+    boost: AtomicBool,
+    /// Latest value of each source, as [`pack_motors`].
+    game: AtomicU32,
+    action: AtomicU32,
+    signal: AtomicU32,
 }
 
 impl RumbleLink {
@@ -87,25 +109,62 @@ impl RumbleLink {
         self.enabled.store(p.rumble, Ordering::Relaxed);
         let s = (p.rumble_strength.clamp(0.0, 1.0) * 1000.0) as u32;
         self.strength.store(s, Ordering::Relaxed);
+        self.boost.store(p.haptics.boost_game, Ordering::Relaxed);
+        // The game may be vibrating right now.
+        self.flush();
     }
 
+    /// Game rumble, from the virtual pad's thread.
     fn rumble(&self, large: u8, small: u8) {
-        let Some(c) = self.controller.get() else {
-            return;
-        };
-        let (large, small) = if self.enabled.load(Ordering::Relaxed) {
-            let k = self.strength.load(Ordering::Relaxed);
-            (
-                (large as u32 * k / 1000) as u8,
-                (small as u32 * k / 1000) as u8,
-            )
+        self.game
+            .store(pack_motors(large, small), Ordering::Relaxed);
+        self.flush();
+    }
+
+    /// A signal's rumble (identify, alerts...), 0 to stop.
+    fn set_signal(&self, strong: u8, weak: u8) {
+        self.signal
+            .store(pack_motors(strong, weak), Ordering::Relaxed);
+        self.flush();
+    }
+
+    /// The player's actions' rumble, from the input thread: it never waits.
+    /// Returns `false` if the output was busy; try again at the next report.
+    fn set_action(&self, motors: u32) -> bool {
+        self.action.store(motors, Ordering::Relaxed);
+        match self.controller.get() {
+            Some(c) => c.try_update_output(|o| self.mix_into(o)),
+            None => true,
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(c) = self.controller.get() {
+            c.update_output(|o| self.mix_into(o));
+        }
+    }
+
+    /// The game's rumble as the profile wants it, the actions' over it so
+    /// both are felt, and the signals on top.
+    fn mix_into(&self, o: &mut OutputState) {
+        let (game_strong, game_weak) = unpack_motors(self.game.load(Ordering::Relaxed));
+        let (action_strong, action_weak) = unpack_motors(self.action.load(Ordering::Relaxed));
+        let (signal_strong, signal_weak) = unpack_motors(self.signal.load(Ordering::Relaxed));
+        o.rumble_strong =
+            haptics::mix(self.game_motor(game_strong), action_strong).max(signal_strong);
+        o.rumble_weak = haptics::mix(self.game_motor(game_weak), action_weak).max(signal_weak);
+    }
+
+    fn game_motor(&self, v: u8) -> u8 {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let v = (v as u32 * self.strength.load(Ordering::Relaxed) / 1000) as u8;
+        if self.boost.load(Ordering::Relaxed) {
+            haptics::boost(v)
         } else {
-            (0, 0)
-        };
-        c.update_output(|o| {
-            o.rumble_strong = large;
-            o.rumble_weak = small;
-        });
+            v
+        }
     }
 }
 
@@ -119,6 +178,8 @@ impl RumbleLink {
 struct PsTap {
     down_since: Option<Instant>,
     send_until: Option<Instant>,
+    /// PS was part of a shortcut: it is not sent when released.
+    used: bool,
 }
 
 impl PsTap {
@@ -130,14 +191,38 @@ impl PsTap {
         match (pressed, self.down_since) {
             (true, None) => self.down_since = Some(now),
             (false, Some(since)) => {
-                if now.duration_since(since) < Self::MAX_TAP {
+                if !self.used && now.duration_since(since) < Self::MAX_TAP {
                     self.send_until = Some(now + Self::TAP_LENGTH);
                 }
                 self.down_since = None;
+                self.used = false;
             }
             _ => {}
         }
         self.send_until.is_some_and(|until| now < until)
+    }
+
+    /// PS (held now) is part of a shortcut: games won't get it.
+    fn cancel(&mut self) {
+        self.used = true;
+    }
+}
+
+/// Touchpad-as-mouse switches of one controller, shared with its input
+/// thread.
+#[derive(Default)]
+struct MouseLink {
+    on: AtomicBool,
+    /// Pointer speed, as `f32` bits.
+    speed: AtomicU32,
+    /// Times the controller shortcut (PS + touchpad click) switched it.
+    toggles: AtomicU32,
+}
+
+impl MouseLink {
+    fn set(&self, on: bool, speed: f32) {
+        self.on.store(on, Ordering::Relaxed);
+        self.speed.store(speed.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -158,6 +243,10 @@ pub enum SignalKind {
     /// Another player's controller disconnected: two quick flashes in that
     /// player's color.
     Disconnected,
+    /// The touchpad now moves the mouse: two quick white flashes.
+    MouseOn,
+    /// The touchpad is a button again: one longer flash.
+    MouseOff,
 }
 
 /// Low-battery alerts: a first one at this level, a last one at the next.
@@ -175,6 +264,8 @@ impl SignalKind {
             SignalKind::CriticalBattery => 1700,
             SignalKind::Charged => 1600,
             SignalKind::Disconnected => 800,
+            SignalKind::MouseOn => 450,
+            SignalKind::MouseOff => 400,
         })
     }
 
@@ -207,6 +298,12 @@ impl SignalKind {
             } else {
                 Rgb::BLACK
             }),
+            SignalKind::MouseOn => Some(if matches!(ms, 0..120 | 220..340) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+            SignalKind::MouseOff => Some(if ms < 280 { color } else { Rgb::BLACK }),
         }
     }
 
@@ -218,6 +315,8 @@ impl SignalKind {
             SignalKind::LowBattery if matches!(ms, 0..130 | 450..580) => 110,
             SignalKind::CriticalBattery if matches!(ms, 0..130 | 450..580 | 900..1030) => 140,
             SignalKind::Disconnected if ms < 120 => 80,
+            SignalKind::MouseOn if matches!(ms, 0..70 | 220..290) => 70,
+            SignalKind::MouseOff if ms < 140 => 70,
             _ => 0,
         }
     }
@@ -253,18 +352,39 @@ struct PadSink {
     history: Arc<InputHistory>,
     /// Last input recorded in the history (buttons and direction).
     last_input: u64,
+    counter: Arc<PressCounter>,
+    counter_input: CounterInput,
+    /// The system mouse, when the touchpad can drive it.
+    mouse: Option<Box<dyn VirtualMouse>>,
+    mouse_link: Arc<MouseLink>,
+    touch: TouchMouse,
+    /// The touchpad was clicked at the previous report.
+    pad_click: bool,
+    /// The current touchpad click went down with PS held: it switched the
+    /// mouse, so it is not a click.
+    shortcut_click: bool,
+    /// Smart vibrations: the effects of this profile, and those playing.
+    haptic_map: HapticMap,
+    haptics: ActionHaptics,
+    rumble: Arc<RumbleLink>,
+    /// Action vibration last handed to the rumble mix.
+    action_sent: u32,
+    /// The output was busy then: hand it again at the next report.
+    action_pending: bool,
 }
 
 impl InputSink for PadSink {
     fn on_input(&mut self, state: &ControllerState) {
         let v = self.cell.version.load(Ordering::Acquire);
         if v != self.version {
-            if let Ok(m) = self.cell.mapper.try_lock() {
-                self.mapper = *m;
+            if let Ok(c) = self.cell.config.try_lock() {
+                (self.mapper, self.haptic_map) = *c;
                 self.version = v;
             }
         }
         let now = Instant::now();
+        // Smart vibrations follow what the player really presses.
+        let (strong, weak) = self.haptics.update(&self.haptic_map, state, now);
         // Fighting-game input history: only changes, into a ring of atomics.
         let input = history::pack_input(state);
         if input != self.last_input {
@@ -276,8 +396,41 @@ impl InputSink for PadSink {
             self.events.mute_presses.fetch_add(1, Ordering::Relaxed);
         }
         self.mute_down = mute;
+        self.counter
+            .record(&mut self.counter_input, state.buttons, now);
+        let mut state = *state;
+        if let Some(mouse) = self.mouse.as_mut() {
+            let click = state.buttons.contains(Buttons::TOUCHPAD);
+            // PS + touchpad click switches the touchpad mouse on or off.
+            if click && !self.pad_click && state.buttons.contains(Buttons::PS) {
+                let on = !self.mouse_link.on.load(Ordering::Relaxed);
+                self.mouse_link.on.store(on, Ordering::Relaxed);
+                self.mouse_link.toggles.fetch_add(1, Ordering::Relaxed);
+                self.shortcut_click = true;
+                self.ps.cancel();
+            }
+            self.pad_click = click;
+            if self.shortcut_click {
+                if click {
+                    state.buttons.set(Buttons::TOUCHPAD, false);
+                } else {
+                    self.shortcut_click = false;
+                }
+            }
+            let report = if self.mouse_link.on.load(Ordering::Relaxed) {
+                let speed = f32::from_bits(self.mouse_link.speed.load(Ordering::Relaxed));
+                let report = self.touch.update(&state, speed, now);
+                // The click belongs to the mouse now, not to games.
+                state.buttons.set(Buttons::TOUCHPAD, false);
+                report
+            } else {
+                self.touch.release()
+            };
+            if !report.is_empty() {
+                let _ = mouse.send(&report);
+            }
+        }
         if let Some(pad) = self.pad.as_mut() {
-            let mut state = *state;
             let ps = self.ps.filter(state.buttons.contains(Buttons::PS), now);
             state.buttons.set(Buttons::PS, ps);
             let x = self.mapper.map(&state);
@@ -285,6 +438,12 @@ impl InputSink for PadSink {
                 let _ = pad.update(&x);
                 self.last = Some(x);
             }
+        }
+        // Last: the game must not wait for a vibration.
+        let action = pack_motors(strong, weak);
+        if action != self.action_sent || self.action_pending {
+            self.action_sent = action;
+            self.action_pending = !self.rumble.set_action(action);
         }
     }
 }
@@ -313,6 +472,12 @@ struct PadLinks {
     history: Arc<InputHistory>,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
+    mouse: Arc<MouseLink>,
+    /// The touchpad can drive the system mouse.
+    has_mouse: bool,
+    /// Mouse shortcut presses already taken into account.
+    mouse_toggles_seen: u32,
+    counter: Arc<PressCounter>,
 }
 
 struct EngineShared {
@@ -352,6 +517,12 @@ struct EngineShared {
     phones: Mutex<Option<Arc<PhoneServer>>>,
     /// The phones changed: the UI gets the new list on the next tick.
     phones_changed: AtomicBool,
+    /// Press counters, by controller identity. They outlive connections, so
+    /// a count survives a controller reconnecting.
+    counters: Mutex<HashMap<String, Arc<PressCounter>>>,
+    /// The game being played, when DualBridge recognizes it: the "auto"
+    /// vibration style follows it.
+    known_game: Mutex<Option<KnownGame>>,
 }
 
 /// Phones (as seen by the UI): whether they can join, the link and its QR
@@ -447,6 +618,9 @@ struct LightTick {
     /// delay.
     idle: Vec<u8>,
     notices: Vec<Notice>,
+    /// Touchpad mice switched with the controller shortcut, to save: by
+    /// identity, with whether they are on now.
+    mouse_changes: Vec<(String, bool)>,
 }
 
 /// Why a controller could not be switched off (shown in the UI).
@@ -490,6 +664,11 @@ pub struct ControllerView {
     pub custom_lighting: bool,
     /// Inputs recorded so far: the history has something new when it grows.
     pub inputs: u32,
+    /// Whether the touchpad moves the mouse; `None` when it can't (no
+    /// touchpad, or not on this system).
+    pub touch_mouse: Option<bool>,
+    /// The press counter, when one is on.
+    pub counter: Option<CounterView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -525,6 +704,18 @@ impl InputView {
             full: s.full,
         }
     }
+}
+
+/// `exe` (a path or a file name) is DualBridge itself.
+fn is_own_executable(exe: &str) -> bool {
+    static OWN: OnceLock<Option<String>> = OnceLock::new();
+    let own = OWN.get_or_init(|| {
+        let path = std::env::current_exe().ok()?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    });
+    let file = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    own.as_deref()
+        .is_some_and(|own| own.eq_ignore_ascii_case(file))
 }
 
 /// Is someone touching the controller? Any button, a stick pushed away from
@@ -642,6 +833,8 @@ impl Engine {
             switched_off: Mutex::new(HashMap::new()),
             phones: Mutex::new(None),
             phones_changed: AtomicBool::new(false),
+            counters: Mutex::new(HashMap::new()),
+            known_game: Mutex::new(None),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -689,7 +882,9 @@ impl Engine {
             for n in notices {
                 let _ = app.emit("notice", n);
             }
-            self.check_foreground();
+            if self.check_foreground() {
+                let _ = app.emit("game", self.known_game());
+            }
             if last_conflicts.is_none_or(|t| now - t >= CONFLICTS_EVERY) {
                 last_conflicts = Some(now);
                 if self.check_conflicts() {
@@ -724,6 +919,10 @@ impl Engine {
                 }
                 for n in tick.notices {
                     let _ = app.emit("notice", n);
+                }
+                if !tick.mouse_changes.is_empty() {
+                    // Rare (a player pressed the shortcut), and quick.
+                    let _ = self.save_touch_mice(tick.mouse_changes);
                 }
             }
             let ui = self.ui_active();
@@ -996,27 +1195,46 @@ impl Engine {
         self.shared.hidhide_error.lock().unwrap().clone()
     }
 
-    fn check_foreground(&self) {
-        let auto = self.shared.settings.lock().unwrap().auto_profile_switch;
-        let exe = if auto {
-            crate::foreground::foreground_executable()
-        } else {
-            None
-        };
-        let matched = exe.and_then(|exe| {
+    /// Follows the program in the foreground: the profile of its game (with
+    /// automatic switching on) and the vibration style of a game DualBridge
+    /// recognizes. Returns whether the recognized game changed.
+    fn check_foreground(&self) -> bool {
+        let exe = crate::foreground::foreground_executable();
+        let matched = exe.as_deref().and_then(|exe| {
             let settings = self.shared.settings.lock().unwrap();
-            dualbridge_core::profile::profile_for_game(&settings.profiles, &exe)
+            if !settings.auto_profile_switch {
+                return None;
+            }
+            dualbridge_core::profile::profile_for_game(&settings.profiles, exe)
                 .map(|p| p.name.clone())
         });
-        let changed = {
+        let profile_changed = {
             let mut game = self.shared.game_profile.lock().unwrap();
             let changed = *game != matched;
             *game = matched;
             changed
         };
-        if changed {
+        // With DualBridge itself in front (being set up), the game stays the
+        // one just played, so its vibrations can be tried right away.
+        let game_changed = match exe.as_deref() {
+            Some(exe) if is_own_executable(exe) => false,
+            exe => {
+                let known = exe.and_then(haptics::known_game);
+                let mut game = self.shared.known_game.lock().unwrap();
+                let changed = *game != known;
+                *game = known;
+                changed
+            }
+        };
+        if profile_changed || game_changed {
             self.apply_profiles();
         }
+        game_changed
+    }
+
+    /// The game being played, when DualBridge recognizes it.
+    pub fn known_game(&self) -> Option<KnownGame> {
+        *self.shared.known_game.lock().unwrap()
     }
 
     /// Updates the list of conflicting programs; `true` if it changed.
@@ -1058,6 +1276,25 @@ impl Engine {
                 links.mic_muted = !links.mic_muted;
             }
             links.mute_seen = presses;
+
+            // The player switched the touchpad mouse with PS + touchpad
+            // click: confirm on the controller, and remember it.
+            let toggles = links.mouse.toggles.load(Ordering::Relaxed);
+            if toggles != links.mouse_toggles_seen {
+                links.mouse_toggles_seen = toggles;
+                let on = links.mouse.on.load(Ordering::Relaxed);
+                links.signal = Some(Signal {
+                    kind: if on {
+                        SignalKind::MouseOn
+                    } else {
+                        SignalKind::MouseOff
+                    },
+                    color: Rgb::WHITE,
+                    started: now,
+                    rumble: settings.notifications.vibrate,
+                });
+                tick.mouse_changes.push((c.info.identity().to_string(), on));
+            }
 
             if is_touched(&snapshot) {
                 links.last_active = now;
@@ -1137,10 +1374,7 @@ impl Engine {
             }
             if signal_rumble != links.signal_rumble {
                 links.signal_rumble = signal_rumble;
-                c.update_output(|o| {
-                    o.rumble_strong = signal_rumble;
-                    o.rumble_weak = signal_rumble;
-                });
+                links.rumble.set_signal(signal_rumble, signal_rumble);
             }
             let identifying = links.identify_until.is_some_and(|t| now < t);
             if identifying {
@@ -1157,10 +1391,9 @@ impl Engine {
                     PlayerLeds::OFF
                 };
             } else if links.identify_until.take().is_some() {
-                c.update_output(|o| {
-                    o.rumble_strong = 0;
-                    o.rumble_weak = 0;
-                });
+                links
+                    .rumble
+                    .set_signal(links.signal_rumble, links.signal_rumble);
             }
             let dualsense = c.info.model.is_dualsense();
             c.update_output(|o| {
@@ -1181,15 +1414,75 @@ impl Engine {
     pub fn apply_profiles(&self) {
         let settings = self.shared.settings.lock().unwrap();
         let game = self.shared.game_profile.lock().unwrap().clone();
+        let style = self.known_game().map(|g| g.style);
         let pads = self.shared.pads.lock().unwrap();
         for (identity, links) in pads.iter() {
             let p = settings.profile_for(identity, game.as_deref());
-            links.mapper.set(p.mapping.compile());
+            links
+                .mapper
+                .set(p.mapping.compile(), p.haptics.compile(style));
             links.rumble.set_profile(p);
+            links.mouse.set(
+                settings.touch_mouse.contains(identity),
+                settings.touch_mouse_speed,
+            );
         }
     }
 
+    /// Makes a controller's touchpad move the mouse, or be a button again.
+    pub fn set_touch_mouse(&self, identity: &str, on: bool) -> Result<(), String> {
+        self.save_touch_mice(vec![(identity.to_string(), on)])
+    }
+
+    fn save_touch_mice(&self, changes: Vec<(String, bool)>) -> Result<(), String> {
+        self.update_settings(|s| {
+            for (identity, on) in changes {
+                if on {
+                    s.touch_mouse.insert(identity);
+                } else {
+                    s.touch_mouse.remove(&identity);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// A controller's press counter (created on first use).
+    fn counter(&self, identity: &str) -> Arc<PressCounter> {
+        self.shared
+            .counters
+            .lock()
+            .unwrap()
+            .entry(identity.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Counts presses of `button` (by name) on a controller, from zero;
+    /// `None` stops counting.
+    pub fn counter_set(&self, identity: &str, button: Option<&str>) -> Result<(), String> {
+        let button = match button {
+            Some(name) => {
+                Some(Buttons::from_name(name).ok_or_else(|| format!("unknown button \"{name}\""))?)
+            }
+            None => None,
+        };
+        self.counter(identity).set_target(button);
+        Ok(())
+    }
+
+    /// Counts the next button pressed on a controller, from zero.
+    pub fn counter_capture(&self, identity: &str) {
+        self.counter(identity).capture();
+    }
+
+    /// Starts a controller's count over.
+    pub fn counter_reset(&self, identity: &str) {
+        self.counter(identity).reset();
+    }
+
     pub fn controllers(&self) -> Vec<ControllerView> {
+        let now = Instant::now();
         let roster = self.roster();
         let settings = self.shared.settings.lock().unwrap();
         let game = self.shared.game_profile.lock().unwrap().clone();
@@ -1220,6 +1513,10 @@ impl Engine {
                     mic_muted: links.is_some_and(|l| l.mic_muted),
                     custom_lighting: settings.controller_lighting.contains_key(&id),
                     inputs: links.map_or(0, |l| l.history.written()),
+                    touch_mouse: links
+                        .filter(|l| l.has_mouse)
+                        .map(|l| l.mouse.on.load(Ordering::Relaxed)),
+                    counter: links.and_then(|l| l.counter.view(now)),
                     identity: id,
                 }
             })
@@ -1292,11 +1589,8 @@ impl Engine {
         let Some(c) = self.controller(slot) else {
             return false;
         };
-        c.update_output(|o| {
-            o.rumble_strong = 120;
-            o.rumble_weak = 120;
-        });
         if let Some(links) = self.shared.pads.lock().unwrap().get_mut(c.info.identity()) {
+            links.rumble.set_signal(120, 120);
             links.identify_until = Some(Instant::now() + Duration::from_millis(1200));
         }
         true
@@ -1506,21 +1800,41 @@ impl Engine {
 impl EngineShared {
     /// Called by the manager (engine thread) when a controller connects.
     fn create_controller(&self, info: &DeviceInfo) -> (Box<dyn InputSink>, OutputState) {
+        let identity = info.identity().to_string();
+        let mouse_link = Arc::new(MouseLink::default());
         let (profile, output) = {
             let settings = self.settings.lock().unwrap();
             let game = self.game_profile.lock().unwrap().clone();
-            let p = settings
-                .profile_for(info.identity(), game.as_deref())
-                .clone();
+            let p = settings.profile_for(&identity, game.as_deref()).clone();
             let out = output_for(&p, info.model);
+            mouse_link.set(
+                settings.touch_mouse.contains(&identity),
+                settings.touch_mouse_speed,
+            );
             (p, out)
         };
+        let haptic_map = {
+            let style = self.known_game.lock().unwrap().map(|g| g.style);
+            profile.haptics.compile(style)
+        };
         let cell = Arc::new(MapperCell::default());
-        cell.set(profile.mapping.compile());
+        cell.set(profile.mapping.compile(), haptic_map);
         let rumble = Arc::new(RumbleLink::default());
         rumble.set_profile(&profile);
         let events = Arc::new(InputEvents::default());
         let history = Arc::new(InputHistory::default());
+        let counter = self
+            .counters
+            .lock()
+            .unwrap()
+            .entry(identity.clone())
+            .or_default()
+            .clone();
+        let mouse = if info.model.has_touchpad() {
+            self.virtual_backend.lock().unwrap().create_mouse().ok()
+        } else {
+            None
+        };
 
         let (pad, virtual_error) = match profile.virtual_kind {
             VirtualKind::None => (None, None),
@@ -1538,10 +1852,10 @@ impl EngineShared {
             }
         };
         self.pads.lock().unwrap().insert(
-            info.identity().to_string(),
+            identity,
             PadLinks {
                 mapper: cell.clone(),
-                rumble,
+                rumble: rumble.clone(),
                 virtual_error,
                 has_virtual: pad.is_some(),
                 mic_muted: false,
@@ -1554,6 +1868,10 @@ impl EngineShared {
                 last_charging: None,
                 history: history.clone(),
                 last_active: Instant::now(),
+                mouse: mouse_link.clone(),
+                has_mouse: mouse.is_some(),
+                mouse_toggles_seen: 0,
+                counter: counter.clone(),
             },
         );
         let sink = PadSink {
@@ -1567,6 +1885,18 @@ impl EngineShared {
             mute_down: false,
             history,
             last_input: u64::MAX,
+            counter_input: counter.input(),
+            counter,
+            mouse,
+            mouse_link,
+            touch: TouchMouse::default(),
+            pad_click: false,
+            shortcut_click: false,
+            haptic_map,
+            haptics: ActionHaptics::new(),
+            rumble,
+            action_sent: 0,
+            action_pending: false,
         };
         (Box::new(sink), output)
     }
@@ -2239,6 +2569,204 @@ mod tests {
         assert!(!views[0].has_virtual);
         assert!(views[0].virtual_error.is_some());
         assert_eq!(e.virtual_status(), BackendStatus::DriverMissing);
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A DualSense USB input report: face buttons (square 0x10, cross 0x20,
+    /// circle 0x40), the PS / touchpad click byte (PS 0x01, click 0x02) and
+    /// one touchpad contact.
+    fn ds_report(face: u8, misc: u8, touch: Option<(u16, u16)>) -> [u8; 64] {
+        let mut r = [0u8; 64];
+        r[0] = 0x01;
+        r[1..5].copy_from_slice(&[0x80; 4]); // sticks centered
+        r[1 + 7] = face | 0x08; // D-pad neutral
+        r[1 + 9] = misc;
+        r[1 + 52] = 8; // battery ~85 %
+        match touch {
+            Some((x, y)) => {
+                r[1 + 32] = 1; // contact 1, touching
+                r[1 + 33] = x as u8;
+                r[1 + 34] = (x >> 8) as u8 & 0x0F | (y as u8 & 0x0F) << 4;
+                r[1 + 35] = (y >> 4) as u8;
+            }
+            None => r[1 + 32] = 0x80,
+        }
+        r[1 + 36] = 0x80; // no second contact
+        r
+    }
+
+    #[test]
+    fn smart_vibrations_answer_presses_over_the_game() {
+        const SQUARE: u8 = 0x10;
+        const CIRCLE: u8 = 0x40;
+        let (e, hid, virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        let c = e.controller(1).unwrap();
+        let vpads = virt.pads();
+        // Reports keep coming, as from a real controller, until `f` holds.
+        let until = |face: u8, f: &dyn Fn(&OutputState) -> bool| {
+            wait_until(|| {
+                pad.push_report(&ds_report(face, 0, None));
+                f(&c.output())
+            })
+        };
+
+        // By default the style follows the game, and no game is recognized:
+        // presses don't vibrate.
+        pad.push_report(&ds_report(SQUARE, 0, None));
+        wait_until(|| vpads[0].last().is_some_and(|x| x.buttons & 0x4000 != 0));
+        until(0, &|_| vpads[0].last().is_some_and(|x| x.buttons == 0));
+        assert_eq!(c.output().rumble_strong, 0);
+
+        // Brawlhalla: holding the heavy attack charges it with a growing
+        // hum, releasing it hits, then it stops.
+        *e.shared.known_game.lock().unwrap() = haptics::known_game("Brawlhalla.exe");
+        e.apply_profiles();
+        until(CIRCLE, &|o| o.rumble_strong > 0);
+        until(CIRCLE, &|o| o.rumble_strong > 60);
+        until(0, &|o| o.rumble_strong > 130);
+        until(0, &|o| o.rumble_strong == 0 && o.rumble_weak == 0);
+
+        // Over the game's own vibration, an attack is still felt, and the
+        // game's comes back after it.
+        vpads[0].game_rumble(100, 0);
+        until(0, &|o| o.rumble_strong == 100);
+        until(SQUARE, &|o| o.rumble_strong > 170);
+        until(0, &|o| o.rumble_strong == 100);
+
+        // Weak game vibrations can be made strong enough to feel.
+        e.update_settings(|s| {
+            s.profiles[0].haptics.boost_game = true;
+            Ok(())
+        })
+        .unwrap();
+        until(0, &|o| o.rumble_strong > 140);
+        // And action vibrations can be switched off.
+        e.update_settings(|s| {
+            s.profiles[0].haptics.boost_game = false;
+            s.profiles[0].haptics.style = dualbridge_core::haptics::HapticStyle::Off;
+            Ok(())
+        })
+        .unwrap();
+        until(0, &|o| o.rumble_strong == 100);
+        for _ in 0..20 {
+            pad.push_report(&ds_report(SQUARE, 0, None));
+            std::thread::sleep(Duration::from_millis(2));
+            assert_eq!(c.output().rumble_strong, 100);
+        }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_touchpad_moves_the_mouse() {
+        use dualbridge_core::mapping::xbutton::{BACK, GUIDE};
+        use dualbridge_core::touchpad::LEFT;
+        let (e, hid, virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        e.poll_once();
+        let mouse = virt.mouse();
+        let vpads = virt.pads();
+
+        // Off by default: the touchpad click is a button for games.
+        assert_eq!(e.controllers()[0].touch_mouse, Some(false));
+        pad.push_report(&ds_report(0, 0x02, None));
+        wait_until(|| vpads[0].last().is_some_and(|x| x.buttons & BACK != 0));
+        pad.push_report(&ds_report(0, 0, None));
+        wait_until(|| vpads[0].last().is_some_and(|x| x.buttons == 0));
+
+        // On: a finger moves the pointer and the click is a mouse click,
+        // which games don't see.
+        e.set_touch_mouse("p1", true).unwrap();
+        assert!(e.settings().touch_mouse.contains("p1"));
+        assert_eq!(e.controllers()[0].touch_mouse, Some(true));
+        let mut x = 500;
+        wait_until(|| {
+            x += 10;
+            pad.push_report(&ds_report(0, 0, Some((x, 400))));
+            mouse.moved().0 > 0
+        });
+        pad.push_report(&ds_report(0, 0x02, Some((x, 400))));
+        wait_until(|| mouse.reports().iter().any(|r| r.pressed & LEFT != 0));
+        pad.push_report(&ds_report(0, 0, None));
+        wait_until(|| mouse.reports().iter().any(|r| r.released & LEFT != 0));
+        assert!(
+            vpads[0]
+                .updates()
+                .iter()
+                .rev()
+                .take_while(|x| x.buttons == 0)
+                .count()
+                > 0
+        );
+        assert_eq!(vpads[0].last().unwrap().buttons & BACK, 0);
+
+        // PS + touchpad click switches it back off from the controller; the
+        // PS press is not sent to the game.
+        let updates = vpads[0].updates().len();
+        pad.push_report(&ds_report(0, 0x01 | 0x02, None));
+        pad.push_report(&ds_report(0, 0x01, None));
+        pad.push_report(&ds_report(0, 0, None));
+        wait_until(|| e.controllers()[0].touch_mouse == Some(false));
+        // The tick thread saves the change.
+        let tick = e.render_lighting(Instant::now());
+        assert_eq!(tick.mouse_changes, [("p1".to_string(), false)]);
+        e.save_touch_mice(tick.mouse_changes).unwrap();
+        assert!(!e.settings().touch_mouse.contains("p1"));
+        assert_eq!(e.controllers()[0].touch_mouse, Some(false));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(vpads[0].updates()[updates..]
+            .iter()
+            .all(|x| x.buttons & (GUIDE | BACK) == 0));
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn counts_presses_of_one_button() {
+        const CROSS: u8 = 0x20;
+        const SQUARE: u8 = 0x10;
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "p1");
+        let other = hid.add(Model::DualShock4, Transport::Usb, "p2");
+        e.poll_once();
+        let counter = |slot: usize| e.controllers()[slot].counter.clone();
+        assert!(counter(0).is_none());
+
+        e.counter_set("p1", Some("cross")).unwrap();
+        assert!(e.counter_set("p1", Some("jump")).is_err());
+        // Other buttons don't count.
+        pad.push_report(&ds_report(SQUARE, 0, None));
+        pad.push_report(&ds_report(0, 0, None));
+        for _ in 0..3 {
+            pad.push_report(&ds_report(CROSS, 0, None));
+            pad.push_report(&ds_report(0, 0, None));
+        }
+        wait_until(|| counter(0).is_some_and(|v| v.count == 3));
+        let v = counter(0).unwrap();
+        assert_eq!(v.button, Some("cross"));
+        assert!(v.speed >= 1 && v.best >= v.speed);
+        // Each controller has its own count.
+        assert!(counter(1).is_none());
+        let _ = other;
+
+        // Capture: the next button pressed is the one counted, from zero.
+        e.counter_capture("p1");
+        assert_eq!(counter(0).unwrap().button, None);
+        pad.push_report(&ds_report(0, 0, None));
+        pad.push_report(&ds_report(SQUARE, 0, None));
+        wait_until(|| counter(0).is_some_and(|v| v.button == Some("square")));
+        assert_eq!(counter(0).unwrap().count, 0);
+        pad.push_report(&ds_report(0, 0, None));
+        pad.push_report(&ds_report(SQUARE, 0, None));
+        wait_until(|| counter(0).is_some_and(|v| v.count == 1));
+        e.counter_reset("p1");
+        pad.push_report(&ds_report(0, 0, None));
+        wait_until(|| counter(0).is_some_and(|v| v.count == 0 && v.button == Some("square")));
+        e.counter_set("p1", None).unwrap();
+        assert!(counter(0).is_none());
         e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }

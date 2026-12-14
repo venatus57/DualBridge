@@ -1,9 +1,8 @@
-**New in 0.4.0**
-- **Party mode**: 2 to 4 teams, each controller lit in its team's color, a random team draw and a scoreboard (the winners' controllers celebrate).
-- **Phones as controllers**: not enough controllers? Up to 4 phones on the same Wi-Fi scan a QR code and become Xbox controllers (Party page). The first time, Windows asks to allow DualBridge on private networks: accept.
-- **Alerts on the controller**: it flashes and vibrates at 15 % and 5 % battery, glows green once charged, and the others flash when a player's controller drops.
-- **Input history**, fighting-game style, on each controller.
-- **Bluetooth pairing from the app** (Windows): pair a controller in pairing mode, or forget one that no longer reconnects.
+**New in 0.5.0**
+- **Smart vibrations**: the controller answers your own moves (a tap when you jump, a knock when you hit, a hum while you charge an attack, a burst while you fire) in a style that adapts to the game you play (fighting, shooter, racing), on top of the game's own vibration. Pick the style, or each button's effect, in Profiles > Vibration.
+- **Mouse mode** (Windows): the touchpad of a DualShock 4 or DualSense becomes a mouse. One finger moves the pointer, two scroll, press it to click (with two fingers: right click). Turn it on with "Mouse mode" on the controller's card.
+- **Press counter**: pick a button on a controller and see how many times, and how fast, you press it, with your best.
+- **Phones as controllers, closer to the thumbs**: the stick and the d-pad come under your left thumb wherever it lands, and the buttons are packed under the right one. Three sizes.
 
 **Windows:** download `DualBridge_*_x64-setup.exe` below. The installer offers to install the ViGEmBus driver (needed) and HidHide (recommended: stops games from seeing your controller twice).
 **macOS:** download `DualBridge_*_universal.dmg`.
@@ -14,12 +13,11 @@ Builds are not code-signed yet: on Windows click "More info" then "Run anyway"; 
 
 ---
 
-**Nouveautés de la 0.4.0**
-- **Mode soirée** : 2 à 4 équipes, chaque manette à la couleur de son équipe, un tirage au sort et un tableau des scores (les manettes des gagnants font la fête).
-- **Téléphones-manettes** : pas assez de manettes ? Jusqu'à 4 téléphones sur le même Wi-Fi scannent un QR code et deviennent des manettes Xbox (page Soirée). La première fois, Windows demande d'autoriser DualBridge sur les réseaux privés : acceptez.
-- **Alertes sur la manette** : elle clignote et vibre à 15 % et 5 % de batterie, s'allume en vert une fois chargée, et les autres clignotent quand la manette d'un joueur décroche.
-- **Historique des touches** façon jeu de combat, sur chaque manette.
-- **Appairage Bluetooth depuis l'appli** (Windows) : appairer une manette en mode appairage, ou oublier une manette qui ne se reconnecte plus.
+**Nouveautés de la 0.5.0**
+- **Vibrations intelligentes** : la manette répond à vos gestes (un petit coup quand vous sautez, un choc quand vous frappez, un grondement pendant que vous chargez une attaque, une rafale quand vous tirez) dans un style qui s'adapte au jeu lancé (combat, tir, course), en plus des vibrations du jeu. Choisissez le style, ou l'effet de chaque bouton, dans Profils > Vibration.
+- **Mode souris** (Windows) : le pavé tactile d'une DualShock 4 ou d'une DualSense devient une souris. Un doigt déplace le pointeur, deux doigts font défiler, appuyer dessus clique (à deux doigts : clic droit). Activez-le avec « Mode souris » sur la carte de la manette.
+- **Compteur d'appuis** : choisissez un bouton d'une manette et voyez combien de fois, et à quelle vitesse, vous appuyez dessus, avec votre record.
+- **Téléphones-manettes plus proches des pouces** : le stick et la croix viennent sous le pouce gauche là où il se pose, et les boutons sont regroupés sous le pouce droit. Trois tailles au choix.
 
 **Windows :** téléchargez `DualBridge_*_x64-setup.exe` ci-dessous. L'installateur propose d'installer le pilote ViGEmBus (nécessaire) et HidHide (recommandé : évite que les jeux voient la manette en double).
 **macOS :** téléchargez `DualBridge_*_universal.dmg`.

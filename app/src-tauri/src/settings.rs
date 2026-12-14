@@ -5,6 +5,7 @@ use std::path::Path;
 
 use dualbridge_core::lighting::LightingConfig;
 use dualbridge_core::profile::Profile;
+use dualbridge_core::touchpad;
 use serde::{Deserialize, Serialize};
 
 use crate::party::Party;
@@ -55,6 +56,10 @@ pub struct Settings {
     pub party: Party,
     /// What controllers signal with their light (and vibration).
     pub notifications: Notifications,
+    /// Controllers (by identity) whose touchpad moves the mouse.
+    pub touch_mouse: BTreeSet<String>,
+    /// Touchpad mouse speed: 1 is normal (see `dualbridge_core::touchpad`).
+    pub touch_mouse_speed: f32,
 }
 
 /// Alerts shown on the controllers themselves: they flash (and vibrate), so
@@ -104,6 +109,8 @@ impl Default for Settings {
             controller_lighting: BTreeMap::new(),
             party: Party::default(),
             notifications: Notifications::default(),
+            touch_mouse: BTreeSet::new(),
+            touch_mouse_speed: 1.0,
         }
     }
 }
@@ -146,6 +153,12 @@ impl Settings {
         let names: Vec<String> = self.profiles.iter().map(|p| p.name.clone()).collect();
         self.assignments.retain(|_, p| names.contains(p));
         self.party.normalize();
+        self.touch_mouse_speed = if self.touch_mouse_speed.is_finite() {
+            self.touch_mouse_speed
+                .clamp(touchpad::MIN_SPEED, touchpad::MAX_SPEED)
+        } else {
+            1.0
+        };
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -282,6 +295,28 @@ mod tests {
         s.delete_profile("B").unwrap();
         assert!(s.assignments.is_empty());
         assert!(s.delete_profile("Default").is_err());
+    }
+
+    #[test]
+    fn touch_mouse_speed_stays_in_range() {
+        for (given, kept) in [(0.0, touchpad::MIN_SPEED), (9.0, touchpad::MAX_SPEED)] {
+            let mut s = Settings {
+                touch_mouse_speed: given,
+                ..Settings::default()
+            };
+            s.normalize();
+            assert_eq!(s.touch_mouse_speed, kept);
+        }
+        let mut s = Settings {
+            touch_mouse_speed: f32::NAN,
+            ..Settings::default()
+        };
+        s.normalize();
+        assert_eq!(s.touch_mouse_speed, 1.0);
+        // Settings saved by older versions have no touch mouse fields.
+        let old: Settings = serde_json::from_str(r#"{"first_run_done":true}"#).unwrap();
+        assert!(old.touch_mouse.is_empty());
+        assert_eq!(old.touch_mouse_speed, 1.0);
     }
 
     #[test]

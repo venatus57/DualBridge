@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { defaultSettings } from "./defaults";
 import { locale, setLanguage, t } from "./i18n.svelte";
-import type { ControllerView, LightingConfig, Notice, Overview, PhonesView, Profile, Settings, UpdateInfo } from "./types";
+import type { ControllerView, HapticsCatalog, LightingConfig, Notice, Overview, PhonesView, Profile, Settings, UpdateInfo } from "./types";
 
 export type Page = "controllers" | "party" | "lighting" | "profiles" | "settings";
 
@@ -27,6 +27,8 @@ export const app = $state({
   updateProgress: null as number | null,
   /** The installer could not be started: offer the download page instead. */
   updateFailed: false,
+  /** Ready-made vibration styles and the games recognized. */
+  haptics: { presets: [], games: [] } as HapticsCatalog,
 });
 
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -199,6 +201,10 @@ export async function init() {
   await api.onNotice(showNotice);
   app.phones = await api.phonesView();
   await api.onPhones((v) => (app.phones = v));
+  await api.onGame((g) => {
+    if (app.overview) app.overview.known_game = g;
+  });
+  app.haptics = await api.hapticsCatalog();
   app.ready = true;
 }
 

@@ -81,6 +81,45 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       button on the same row or two consecutive rows, as pressed.
 - [ ] The latency shown on the card does not change with the history open.
 
+## Mouse mode (Windows)
+
+- [ ] On a DualShock 4 or DualSense card, "Mouse mode" lights up; one finger
+      on the touchpad moves the pointer smoothly, two fingers scroll (the page
+      follows the fingers), pressing the touchpad left-clicks, pressing it
+      with two fingers right-clicks, and holding the click while moving drags.
+- [ ] Meanwhile games don't get the touchpad click; turning mouse mode off
+      gives it back. The Pro Controller has no "Mouse mode" button.
+- [ ] Settings > Mouse mode > Pointer speed changes the speed right away.
+- [ ] Mouse mode is still on after reconnecting the controller and after
+      restarting DualBridge.
+- [ ] The latency shown on the card does not change with mouse mode on.
+
+## Press counter
+
+- [ ] The target button on a card, then "Press it to pick it": the next
+      button pressed on that controller is the one counted (presses on
+      another controller don't count).
+- [ ] Every press counts once, even very fast taps; presses per second and
+      the best follow; "Reset" and "Other button" work.
+- [ ] Counting goes on while the card shows the controller or the history
+      (a dot on the target button).
+
+## Smart vibrations
+
+- [ ] Profiles > Vibration, style "Fighting": cross gives a light tap, square
+      a knock, holding circle hums more and more and hits on release; three
+      quick hits in a row feel stronger.
+- [ ] "Shooter": holding R2 rattles like a burst. "Racing": R2 hums with the
+      trigger's travel and surges when pressed quickly.
+- [ ] "Automatic": with Brawlhalla in the foreground, the profile page says
+      it is recognized and the fighting effects play; with no recognized game
+      in front, nothing extra vibrates.
+- [ ] The game's own vibration still comes through and adds to the actions';
+      "Make faint vibrations felt" makes a light in-game rumble noticeable.
+- [ ] Felt on a DualShock 4, a DualSense (USB and Bluetooth) and a Pro
+      Controller.
+- [ ] The latency shown on the card does not change with smart vibrations on.
+
 ## Lighting
 
 - [ ] The lightbar follows each effect (solid, breathing, rainbow, cycle,
@@ -125,6 +164,12 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       taps still count.
 - [ ] Game vibration makes an Android phone vibrate ("Buzz" on), and stops
       with the game's. (iPhone browsers cannot vibrate.)
+- [ ] The stick rests under the left thumb and comes under it wherever it
+      lands in the left half; full tilt needs only a short slide.
+- [ ] D-pad mode: tapping an arm presses it at once; landing elsewhere and
+      sliding gives directions, diagonals only at real diagonals.
+- [ ] A, B, X, Y and RB/RT are within reach of the right thumb without
+      moving the hand; "Size" S, M and L all fit the screen.
 - [ ] Up to 4 phones play at once; a 5th is told the game is full.
 - [ ] Reloading the page, or a short Wi-Fi drop: the phone comes back as the
       same player (same team), and the old connection doesn't linger.

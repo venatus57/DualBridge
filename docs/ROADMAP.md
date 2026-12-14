@@ -93,8 +93,9 @@ app/
 - [x] Button remapping to Xbox buttons
 - [ ] Button remapping to keyboard and mouse
 - [x] Stick and trigger deadzones and response curves
-- [ ] Touchpad as mouse
+- [x] Touchpad as mouse: one finger moves the pointer, two fingers scroll, click and two-finger right click, per controller (Windows; needs a hardware test)
 - [ ] Gyro aiming (gyro to mouse or right stick)
+- [x] Smart vibrations: the controller answers the player's own presses (tap, punch, charge, burst, engine...) in a style per game (fighting, shooter, racing), picked automatically for recognized games and mixed with the game's own rumble on the input thread (the feel needs a hardware test)
 
 ### M6b — Nintendo controllers
 - [x] Switch Pro Controller (USB and Bluetooth): setup sequence, full reports, stick calibration from SPI flash, HD rumble, player LEDs
@@ -114,6 +115,8 @@ The shared code (lighting, battery, profiles) already builds for macOS; nothing 
 - [x] Fighting-game input history (inputs with how many frames each lasted), recorded on the input thread into a lock-free ring
 - [x] Bluetooth pairing manager (pair and forget controllers from the app, Windows; needs a hardware test)
 - [x] A phone as an extra controller over Wi-Fi: a page served on the local network (QR code with a new code each time), up to 4 phones, each driving its own virtual Xbox controller, with vibration and party colors (needs a real Wi-Fi and ViGEmBus test)
+- [x] Phone controls gathered under the thumbs: a stick or d-pad that comes under the left thumb wherever it lands, packed face buttons with the shoulders right above, three sizes
+- [x] Press counter: per controller, how many times one button is pressed, with presses per second and a best, counted on the input thread
 
 ### M8 — Installers and release
 - [x] NSIS installer hooks: install ViGEmBus and HidHide if missing
