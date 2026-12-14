@@ -162,7 +162,7 @@
 {/snippet}
 
 <section class="page">
-  <PageHeader num={3} title={t("profiles.title")} subtitle={t("profiles.subtitle")} />
+  <PageHeader num={4} title={t("profiles.title")} subtitle={t("profiles.subtitle")} />
 
   <div class="layout">
     <aside class="list">

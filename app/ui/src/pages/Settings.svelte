@@ -37,7 +37,7 @@
 </script>
 
 <section class="page">
-  <PageHeader num={4} title={t("settings.title")} />
+  <PageHeader num={5} title={t("settings.title")} />
 
   <div class="cols">
     <div class="col">

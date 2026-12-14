@@ -5,6 +5,7 @@ mod demo;
 mod elevate;
 mod engine;
 mod foreground;
+mod party;
 mod settings;
 mod update;
 
@@ -186,6 +187,12 @@ pub fn run() {
             commands::assign_profile,
             commands::rename_controller,
             commands::set_controller_lighting,
+            commands::set_party,
+            commands::set_party_team_count,
+            commands::reset_party_scores,
+            commands::party_shuffle,
+            commands::party_reveal,
+            commands::party_win,
             commands::set_preferences,
             commands::hide_controllers_now,
             commands::swap_slots,

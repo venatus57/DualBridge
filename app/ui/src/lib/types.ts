@@ -110,6 +110,22 @@ export interface Profile {
   games: string[];
 }
 
+/** A party-mode team (`party::Team`). */
+export interface Team {
+  /** Empty: a default name is shown. */
+  name: string;
+  color: Rgb;
+  wins: number;
+}
+
+/** Party mode (`party::Party`). */
+export interface Party {
+  enabled: boolean;
+  teams: Team[];
+  /** Team index of each player, by identity. */
+  members: Record<string, number>;
+}
+
 export interface Settings {
   version: number;
   language: string | null;
@@ -128,6 +144,7 @@ export interface Settings {
   assignments: Record<string, string>;
   controller_names: Record<string, string>;
   controller_lighting: Record<string, LightingConfig>;
+  party: Party;
 }
 
 /** Why a controller could not be switched off (from `power_off_controller`). */

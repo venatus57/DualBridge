@@ -155,6 +155,10 @@ pub struct LightingContext {
     pub slot: u8,
     pub battery: Battery,
     pub mic_muted: bool,
+    /// The player's team color in party mode. It replaces the effect and the
+    /// low-battery warning (a red pulse would look like the red team); the
+    /// charging indicator and brightness still apply.
+    pub team: Option<Rgb>,
 }
 
 /// The rendered frame: what to send to the controller.
@@ -189,6 +193,7 @@ impl LightingConfig {
 
         let low = self.low_battery;
         let battery_low = low.enabled
+            && ctx.team.is_none()
             && ctx.battery.charging == Charging::Discharging
             && ctx.battery.percent <= low.threshold;
 
@@ -240,6 +245,9 @@ impl LightingConfig {
     }
 
     fn effect_color(&self, time: u64, ctx: &LightingContext) -> Rgb {
+        if let Some(team) = ctx.team {
+            return team;
+        }
         match &self.effect {
             Effect::Off => Rgb::BLACK,
             Effect::SlotColor => slot_color(ctx.slot),
@@ -307,6 +315,7 @@ mod tests {
                 cable: false,
             },
             mic_muted: false,
+            team: None,
         }
     }
 
@@ -460,5 +469,24 @@ mod tests {
         let json = serde_json::to_string(&LightingConfig::default()).unwrap();
         let back: LightingConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back, LightingConfig::default());
+    }
+
+    #[test]
+    fn team_color_replaces_the_effect() {
+        let c = LightingConfig {
+            brightness: 0.5,
+            ..with(Effect::Rainbow {
+                period_ms: 1000,
+                saturation: 1.0,
+            })
+        };
+        let mut x = ctx(250);
+        x.team = Some(Rgb::new(200, 0, 100));
+        assert_eq!(c.render(&x).lightbar, Rgb::new(100, 0, 50));
+        // No low-battery pulse over it: a red pulse would look like the red
+        // team.
+        x.battery.percent = 5;
+        x.time_ms = 0;
+        assert_eq!(c.render(&x).lightbar, Rgb::new(100, 0, 50));
     }
 }

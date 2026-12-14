@@ -3,7 +3,7 @@ import { defaultSettings } from "./defaults";
 import { locale, setLanguage, t } from "./i18n.svelte";
 import type { ControllerView, LightingConfig, Overview, Profile, Settings, UpdateInfo } from "./types";
 
-export type Page = "controllers" | "lighting" | "profiles" | "settings";
+export type Page = "controllers" | "party" | "lighting" | "profiles" | "settings";
 
 export const app = $state({
   ready: false,

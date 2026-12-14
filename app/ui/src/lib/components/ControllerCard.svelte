@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api } from "../api";
-  import { contrastText } from "../color";
+  import { contrastText, toHex } from "../color";
   import { t } from "../i18n.svelte";
+  import { teamName, teamOf } from "../party";
   import { ledPattern, lightingOf, playerColor } from "../player";
   import { app, change, toast } from "../store.svelte";
   import type { ControllerView, PowerOffError } from "../types";
@@ -35,6 +36,8 @@
           : "",
   );
   const leds = $derived(ledPattern(lightingOf(c, app.settings), c.slot, battery.percent));
+  // Party mode: the player's team.
+  const team = $derived(app.settings.party.enabled ? teamOf(app.settings.party, c.identity) : -1);
   const ms = (ns: number) => (ns / 1e6).toFixed(ns < 1e6 ? 3 : 2);
 
   // The latency readout is refreshed twice a second: the average moves with
@@ -158,6 +161,12 @@
 
   <div class="stage">
     <span class="ghost-num" aria-hidden="true">P{c.slot}</span>
+    {#if team >= 0}
+      {@const tc = toHex(app.settings.party.teams[team].color)}
+      <button class="team" style="--tc:{tc};--tc-ink:{contrastText(tc)}" title={t("nav.party")} onclick={() => (app.page = "party")}>
+        {teamName(app.settings.party, team)}
+      </button>
+    {/if}
     <ControllerMirror model={c.model} input={c.input} color={pc} light={c.lightbar} {leds} width={330} />
   </div>
 
@@ -299,6 +308,28 @@
   .player:hover .rename,
   .rename:focus-visible {
     opacity: 0.75;
+  }
+  /* Party mode: the player's team, flagged on the stage. */
+  .team {
+    --b-bg: var(--tc);
+    --b-bg-hover: color-mix(in srgb, var(--tc) 85%, #fff);
+    position: absolute;
+    top: 12px;
+    left: 26px;
+    z-index: 2;
+    padding: 5px 12px 4px;
+    color: var(--tc-ink);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 64%;
+    font-size: 14px;
+    line-height: 1;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  .team::before {
+    box-shadow: 0 0 22px -6px var(--tc);
   }
   .meta {
     display: flex;

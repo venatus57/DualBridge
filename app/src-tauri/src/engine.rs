@@ -39,6 +39,7 @@ use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualPad};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::party;
 use crate::settings::Settings;
 
 /// How often the UI gets a snapshot while its window is on screen (~60 Hz).
@@ -138,6 +139,54 @@ impl PsTap {
     }
 }
 
+/// A short pattern of light and rumble played over a controller's usual
+/// lighting, so players notice it without looking at the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalKind {
+    /// Teams were drawn: three flashes of the player's team color.
+    Reveal,
+    /// The player's team won a round: a fast rainbow.
+    Victory,
+}
+
+impl SignalKind {
+    fn length(self) -> Duration {
+        Duration::from_millis(match self {
+            SignalKind::Reveal => 1500,
+            SignalKind::Victory => 2600,
+        })
+    }
+
+    /// The lightbar `ms` into the signal; `None` shows the usual lighting.
+    fn light(self, color: Rgb, ms: u64) -> Option<Rgb> {
+        match self {
+            SignalKind::Reveal => Some(if matches!(ms, 300..500 | 800..1000) {
+                Rgb::BLACK
+            } else {
+                color
+            }),
+            SignalKind::Victory => Some(Rgb::from_hsv((ms % 600) as f32 * 0.6, 1.0, 1.0)),
+        }
+    }
+
+    /// Rumble strength `ms` into the signal.
+    fn rumble(self, ms: u64) -> u8 {
+        match self {
+            SignalKind::Reveal if ms < 150 => 90,
+            SignalKind::Victory if matches!(ms, 0..180 | 300..480) => 150,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Signal {
+    kind: SignalKind,
+    color: Rgb,
+    started: Instant,
+    rumble: bool,
+}
+
 /// What the input thread tells the engine besides the state snapshot. The
 /// engine only samples the state ~30 times a second, so a short press could
 /// fall between two samples; presses are counted here instead.
@@ -199,6 +248,10 @@ struct PadLinks {
     /// Mute presses already taken into account.
     mute_seen: u32,
     identify_until: Option<Instant>,
+    /// Light and rumble pattern playing now, if any.
+    signal: Option<Signal>,
+    /// Rumble strength last sent for a signal.
+    signal_rumble: u8,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
 }
@@ -748,17 +801,53 @@ impl Engine {
                     ..snapshot.battery
                 }
             };
+            // In party mode the controller shows its team's color, even with
+            // the battery saver on: telling teams apart is the point.
+            let team = settings.party.color_of(c.info.identity());
             let ctx = LightingContext {
                 time_ms,
                 slot,
                 battery,
                 mic_muted: links.mic_muted,
+                team,
             };
             let lighting = settings.lighting_for(c.info.identity(), game.as_deref());
             let mut frame = lighting.render(&ctx);
             if settings.battery_saver {
-                frame.lightbar = Rgb::BLACK;
+                if team.is_none() {
+                    frame.lightbar = Rgb::BLACK;
+                }
                 frame.player_led_brightness = PlayerLedBrightness::Low;
+            }
+            // A signal (team reveal, victory...) plays over the lighting.
+            // Controllers without a lightbar (Switch Pro) flash their player
+            // LEDs instead.
+            let mut signal_rumble = 0;
+            if let Some(sig) = links.signal {
+                let t = now.saturating_duration_since(sig.started);
+                if t < sig.kind.length() {
+                    let ms = t.as_millis() as u64;
+                    if let Some(light) = sig.kind.light(sig.color, ms) {
+                        frame.lightbar = light;
+                        frame.player_leds = if light == Rgb::BLACK {
+                            PlayerLeds::OFF
+                        } else {
+                            PlayerLeds::ALL
+                        };
+                    }
+                    if sig.rumble {
+                        signal_rumble = sig.kind.rumble(ms);
+                    }
+                } else {
+                    links.signal = None;
+                }
+            }
+            if signal_rumble != links.signal_rumble {
+                links.signal_rumble = signal_rumble;
+                c.update_output(|o| {
+                    o.rumble_strong = signal_rumble;
+                    o.rumble_weak = signal_rumble;
+                });
             }
             let identifying = links.identify_until.is_some_and(|t| now < t);
             if identifying {
@@ -953,6 +1042,66 @@ impl Engine {
         }
     }
 
+    /// Plays a signal on the connected controllers of the players `color`
+    /// picks (it returns the signal's color for them).
+    fn signal(&self, kind: SignalKind, color: impl Fn(&Settings, &str) -> Option<Rgb>) {
+        let settings = self.shared.settings.lock().unwrap();
+        let mut pads = self.shared.pads.lock().unwrap();
+        let now = Instant::now();
+        for (identity, links) in pads.iter_mut() {
+            if let Some(color) = color(&settings, identity) {
+                links.signal = Some(Signal {
+                    kind,
+                    color,
+                    started: now,
+                    rumble: true,
+                });
+            }
+        }
+    }
+
+    /// Every player connected now, by identity.
+    fn players(&self) -> Vec<String> {
+        self.roster()
+            .iter()
+            .map(|(_, c)| c.info.identity().to_string())
+            .collect()
+    }
+
+    /// Splits the connected players into teams at random, turns party mode
+    /// on and shows everyone their team on their controller.
+    pub fn party_shuffle(&self) -> Result<(), String> {
+        let players = self.players();
+        let seed = party::random_seed();
+        self.update_settings(|s| {
+            s.party.shuffle(&players, seed);
+            s.party.enabled = true;
+            Ok(())
+        })?;
+        self.party_reveal();
+        Ok(())
+    }
+
+    /// Flashes every player's controller in their team's color.
+    pub fn party_reveal(&self) {
+        self.signal(SignalKind::Reveal, |s, id| {
+            s.party.team_of(id).map(|t| s.party.teams[t].color)
+        });
+    }
+
+    /// One more win for a team: its players' controllers celebrate.
+    pub fn party_win(&self, team: usize) -> Result<(), String> {
+        self.update_settings(|s| {
+            let t = s.party.teams.get_mut(team).ok_or("unknown team")?;
+            t.wins = t.wins.saturating_add(1);
+            Ok(())
+        })?;
+        self.signal(SignalKind::Victory, |s, id| {
+            (s.party.team_of(id) == Some(team)).then_some(s.party.teams[team].color)
+        });
+        Ok(())
+    }
+
     /// Stops every controller (unplugging the virtual pads) and the engine
     /// threads; nothing reconnects afterwards. Hidden controllers stay
     /// hidden: showing them again would need another UAC prompt every time
@@ -1010,6 +1159,8 @@ impl EngineShared {
                 events: events.clone(),
                 mute_seen: 0,
                 identify_until: None,
+                signal: None,
+                signal_rumble: 0,
                 last_active: Instant::now(),
             },
         );
@@ -1409,6 +1560,76 @@ mod tests {
         });
         assert_eq!(result, Err("nope".into()));
         assert_eq!(e.settings(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn party_mode_lights_teams_and_celebrates() {
+        let (e, hid, _virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        hid.add(Model::DualShock4, Transport::Bluetooth, "b");
+        hid.add(Model::SwitchPro, Transport::Bluetooth, "c");
+        e.poll_once();
+        let start = Instant::now();
+        // Battery saver on: lights off outside party mode.
+        e.update_settings(|s| {
+            s.battery_saver = true;
+            Ok(())
+        })
+        .unwrap();
+
+        e.party_shuffle().unwrap();
+        let settings = e.settings();
+        assert!(settings.party.enabled);
+        let team_of = |id: &str| settings.party.team_of(id).unwrap();
+        let mut sizes = [0, 0];
+        for id in ["a", "b", "c"] {
+            sizes[team_of(id)] += 1;
+        }
+        sizes.sort();
+        assert_eq!(sizes, [1, 2]);
+
+        // The draw is revealed: three flashes of the team color, with a
+        // short rumble.
+        let a = e.controller(1).unwrap();
+        let red_or_blue = settings.party.teams[team_of("a")].color;
+        e.render_lighting(start + Duration::from_millis(50));
+        assert_eq!(a.output().lightbar, red_or_blue);
+        assert!(a.output().rumble_strong > 0);
+        e.render_lighting(start + Duration::from_millis(400));
+        assert_eq!(a.output().lightbar, Rgb::BLACK);
+        assert_eq!(a.output().rumble_strong, 0);
+
+        // Afterwards the team color stays, even with the battery saver on.
+        let later = start + Duration::from_secs(3);
+        e.render_lighting(later);
+        assert_eq!(a.output().lightbar, red_or_blue);
+        e.update_settings(|s| {
+            s.party.enabled = false;
+            Ok(())
+        })
+        .unwrap();
+        e.render_lighting(later);
+        assert_eq!(a.output().lightbar, Rgb::BLACK);
+
+        // A win: the score goes up and the winners' controllers celebrate.
+        let winners = team_of("a");
+        e.party_win(winners).unwrap();
+        assert_eq!(e.settings().party.teams[winners].wins, 1);
+        assert!(e.party_win(9).is_err());
+        let celebrating = |id: &str| {
+            e.shared
+                .pads
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|l| l.signal)
+                .is_some_and(|s| s.kind == SignalKind::Victory)
+        };
+        for id in ["a", "b", "c"] {
+            assert_eq!(celebrating(id), team_of(id) == winners, "{id}");
+        }
+        e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 

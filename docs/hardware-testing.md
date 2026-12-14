@@ -71,6 +71,16 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       controller refuses it).
 - [ ] DualSense: a very short tap on the mute button still toggles the mic LED.
 
+## Party mode
+
+- [ ] "Draw teams": every controller flashes three times in its team's color
+      and vibrates briefly; then it stays in that color.
+- [ ] With the battery saver on, team colors still show; turning party mode
+      off brings the usual lighting (or the saver's lights off) back.
+- [ ] "Win": the winning team's controllers flash a fast rainbow and vibrate
+      twice; the others don't change.
+- [ ] Switch Pro Controller: its player LEDs flash during the draw and a win.
+
 ## DualSense extras
 
 - [ ] Adaptive trigger effects (resistance, gun trigger, vibration) are felt

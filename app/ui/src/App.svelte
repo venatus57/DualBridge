@@ -6,6 +6,7 @@
   import { app, dismissToast, init, installUpdate, type Page } from "./lib/store.svelte";
   import Controllers from "./pages/Controllers.svelte";
   import Lighting from "./pages/Lighting.svelte";
+  import Party from "./pages/Party.svelte";
   import Profiles from "./pages/Profiles.svelte";
   import Settings from "./pages/Settings.svelte";
   import Welcome from "./pages/Welcome.svelte";
@@ -15,7 +16,7 @@
     init().catch((e) => (error = String(e)));
   });
 
-  const NAV: Page[] = ["controllers", "lighting", "profiles", "settings"];
+  const NAV: Page[] = ["controllers", "party", "lighting", "profiles", "settings"];
   const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
   const bySlot = $derived(new Map(app.controllers.map((c) => [c.slot, c])));
 
@@ -61,7 +62,7 @@
     app.spotlight = identity;
   }
 
-  // Ctrl+1 to Ctrl+4 switch pages.
+  // Ctrl+1 to Ctrl+5 switch pages.
   function shortcuts(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || app.wizard) return;
     const page = NAV[Number(e.key) - 1];
@@ -173,6 +174,8 @@
     {:else if app.ready}
       {#if app.page === "controllers"}
         <Controllers />
+      {:else if app.page === "party"}
+        <Party />
       {:else if app.page === "lighting"}
         <Lighting />
       {:else if app.page === "profiles"}

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::{ControllerView, Engine};
+use crate::party::Party;
 use crate::settings::Settings;
 use crate::update::{self, UpdateInfo};
 
@@ -125,6 +126,58 @@ pub fn set_controller_lighting(
         };
         Ok(())
     })?;
+    Ok(engine.settings())
+}
+
+/// Party mode: replaces the teams, their members and scores, and whether
+/// party mode is on.
+#[tauri::command(async)]
+pub fn set_party(engine: EngineState, party: Party) -> Result<Settings, String> {
+    engine.update_settings(|s| {
+        s.party = party;
+        Ok(())
+    })?;
+    Ok(engine.settings())
+}
+
+/// Changes the number of teams (2 to 4).
+#[tauri::command(async)]
+pub fn set_party_team_count(engine: EngineState, count: usize) -> Result<Settings, String> {
+    engine.update_settings(|s| {
+        s.party.set_team_count(count);
+        Ok(())
+    })?;
+    Ok(engine.settings())
+}
+
+/// Sets every team's score back to zero.
+#[tauri::command(async)]
+pub fn reset_party_scores(engine: EngineState) -> Result<Settings, String> {
+    engine.update_settings(|s| {
+        s.party.reset_scores();
+        Ok(())
+    })?;
+    Ok(engine.settings())
+}
+
+/// Draws the teams at random among the connected players and shows each
+/// player their team on their controller.
+#[tauri::command(async)]
+pub fn party_shuffle(engine: EngineState) -> Result<Settings, String> {
+    engine.party_shuffle()?;
+    Ok(engine.settings())
+}
+
+/// Flashes every player's controller in their team's color.
+#[tauri::command(async)]
+pub fn party_reveal(engine: EngineState) {
+    engine.party_reveal();
+}
+
+/// One more win for a team; its players' controllers celebrate.
+#[tauri::command(async)]
+pub fn party_win(engine: EngineState, team: usize) -> Result<Settings, String> {
+    engine.party_win(team)?;
     Ok(engine.settings())
 }
 
@@ -302,6 +355,7 @@ pub fn preview_lighting(
                     cable: false,
                 },
                 mic_muted: false,
+                team: None,
             };
             lighting.render(&ctx).lightbar.to_hex()
         })

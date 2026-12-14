@@ -5,11 +5,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { hsv, lerp, scale, toHex } from "./color";
-import { defaultSettings, SLOT_COLORS } from "./defaults";
+import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
   ControllerView,
   LightingConfig,
   Overview,
+  Party,
   PreferencesPatch,
   UpdateInfo,
   Profile,
@@ -26,6 +27,16 @@ export interface Api {
   renameController(identity: string, name: string): Promise<Settings>;
   setControllerLighting(identity: string, lighting: LightingConfig | null): Promise<Settings>;
   setPreferences(patch: PreferencesPatch): Promise<Settings>;
+  /** Party mode: teams, members, scores, on or off. */
+  setParty(party: Party): Promise<Settings>;
+  setPartyTeamCount(count: number): Promise<Settings>;
+  resetPartyScores(): Promise<Settings>;
+  /** Draws the teams among the connected players; controllers flash their team. */
+  partyShuffle(): Promise<Settings>;
+  /** Each controller flashes its team's color. */
+  partyReveal(): Promise<void>;
+  /** One more win for a team; its controllers celebrate. */
+  partyWin(team: number): Promise<Settings>;
   swapSlots(a: number, b: number): Promise<boolean>;
   hideControllersNow(): Promise<void>;
   identify(slot: number): Promise<boolean>;
@@ -61,6 +72,12 @@ const tauriApi: Api = {
   renameController: (identity, name) => invoke("rename_controller", { identity, name }),
   setControllerLighting: (identity, lighting) => invoke("set_controller_lighting", { identity, lighting }),
   setPreferences: (patch) => invoke("set_preferences", { patch }),
+  setParty: (party) => invoke("set_party", { party }),
+  setPartyTeamCount: (count) => invoke("set_party_team_count", { count }),
+  resetPartyScores: () => invoke("reset_party_scores"),
+  partyShuffle: () => invoke("party_shuffle"),
+  partyReveal: () => invoke("party_reveal"),
+  partyWin: (team) => invoke("party_win", { team }),
   swapSlots: (a, b) => invoke("swap_slots", { a, b }),
   hideControllersNow: () => invoke("hide_controllers_now"),
   identify: (slot) => invoke("identify_controller", { slot }),
@@ -171,9 +188,7 @@ function createDemoApi(): Api {
         model_name: k.name,
         transport: k.transport,
         battery: { percent: battery, charging: k.charging, cable: k.transport === "usb" },
-        lightbar: settings.battery_saver
-          ? "#000000"
-          : demoRender(settings.controller_lighting[identity] ?? profile.lighting, t, slot, battery),
+        lightbar: demoLight(identity, settings.controller_lighting[identity] ?? profile.lighting, t, slot, battery),
         profile: profile.name,
         input: {
           buttons: pressed,
@@ -198,6 +213,17 @@ function createDemoApi(): Api {
       } satisfies ControllerView;
     });
   };
+
+  // Party mode: the team color, even with the battery saver on.
+  function demoLight(identity: string, l: LightingConfig, t: number, slot: number, battery: number): string {
+    const team = settings.party.enabled ? settings.party.members[identity] : undefined;
+    if (team !== undefined && settings.party.teams[team]) {
+      const teamLight: LightingConfig = { ...l, effect: { type: "static", color: settings.party.teams[team].color } };
+      // No low-battery pulse over a team color, as in the backend.
+      return demoRender({ ...teamLight, low_battery: { ...l.low_battery, enabled: false } }, t, slot, battery);
+    }
+    return settings.battery_saver ? "#000000" : demoRender(l, t, slot, battery);
+  }
 
   // Callers get copies, like they would from the real backend.
   const clone = (): Settings => JSON.parse(JSON.stringify(settings));
@@ -264,6 +290,40 @@ function createDemoApi(): Api {
     },
     async setPreferences(patch) {
       Object.assign(settings, patch);
+      return clone();
+    },
+    async setParty(party) {
+      settings.party = JSON.parse(JSON.stringify(party));
+      return clone();
+    },
+    async setPartyTeamCount(count) {
+      const teams = settings.party.teams;
+      const n = Math.max(2, Math.min(4, count));
+      while (teams.length < n) {
+        const used = teams.map((t) => toHex(t.color));
+        const color = TEAM_COLORS.find((c) => !used.includes(toHex(c))) ?? TEAM_COLORS[teams.length % 4];
+        teams.push({ name: "", color: { ...color }, wins: 0 });
+      }
+      teams.length = n;
+      for (const [id, team] of Object.entries(settings.party.members)) if (team >= n) delete settings.party.members[id];
+      return clone();
+    },
+    async resetPartyScores() {
+      for (const t of settings.party.teams) t.wins = 0;
+      return clone();
+    },
+    async partyShuffle() {
+      const players = order.map((i) => identities[i]).sort(() => Math.random() - 0.5);
+      const n = settings.party.teams.length;
+      const first = Math.floor(Math.random() * n);
+      players.forEach((id, i) => (settings.party.members[id] = (first + i) % n));
+      settings.party.enabled = true;
+      return clone();
+    },
+    async partyReveal() {},
+    async partyWin(team) {
+      if (!settings.party.teams[team]) throw new Error("unknown team");
+      settings.party.teams[team].wins++;
       return clone();
     },
     async swapSlots(a, b) {
