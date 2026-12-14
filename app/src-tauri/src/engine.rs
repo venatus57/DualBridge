@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dualbridge_core::calibration::CalibratedMotion;
-use dualbridge_core::lighting::LightingContext;
+use dualbridge_core::lighting::{slot_color, LightingContext};
 use dualbridge_core::mapping::{Mapper, XInputState};
 use dualbridge_core::output::{OutputState, PlayerLedBrightness, PlayerLeds, TriggerEffect};
 use dualbridge_core::profile::{Profile, VirtualKind};
-use dualbridge_core::state::{Battery, Buttons, Touch};
+use dualbridge_core::state::{Battery, Buttons, Charging, Touch};
 use dualbridge_core::{ControllerState, Model, Rgb, Transport};
 use dualbridge_hid::bluetooth;
 use dualbridge_hid::latency::LatencyStats;
@@ -39,6 +39,9 @@ use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualPad};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::history::{self, HistoryView, InputHistory};
+use crate::party;
+use crate::phones::{self, PhoneHost, PhoneServer, PhoneStyle, PhoneView};
 use crate::settings::Settings;
 
 /// How often the UI gets a snapshot while its window is on screen (~60 Hz).
@@ -138,6 +141,96 @@ impl PsTap {
     }
 }
 
+/// A short pattern of light and rumble played over a controller's usual
+/// lighting, so players notice it without looking at the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalKind {
+    /// Teams were drawn: three flashes of the player's team color.
+    Reveal,
+    /// The player's team won a round: a fast rainbow.
+    Victory,
+    /// The battery reached 15 %: two flashes.
+    LowBattery,
+    /// The battery reached 5 %: three flashes.
+    CriticalBattery,
+    /// Done charging: a green glow.
+    Charged,
+    /// Another player's controller disconnected: two quick flashes in that
+    /// player's color.
+    Disconnected,
+}
+
+/// Low-battery alerts: a first one at this level, a last one at the next.
+const LOW_BATTERY: u8 = 15;
+const CRITICAL_BATTERY: u8 = 5;
+/// Alerts start again once the battery is back above this (or charging).
+const BATTERY_RESET: u8 = 25;
+
+impl SignalKind {
+    fn length(self) -> Duration {
+        Duration::from_millis(match self {
+            SignalKind::Reveal => 1500,
+            SignalKind::Victory => 2600,
+            SignalKind::LowBattery => 1200,
+            SignalKind::CriticalBattery => 1700,
+            SignalKind::Charged => 1600,
+            SignalKind::Disconnected => 800,
+        })
+    }
+
+    /// The lightbar `ms` into the signal; `None` shows the usual lighting.
+    fn light(self, color: Rgb, ms: u64) -> Option<Rgb> {
+        match self {
+            SignalKind::Reveal => Some(if matches!(ms, 300..500 | 800..1000) {
+                Rgb::BLACK
+            } else {
+                color
+            }),
+            SignalKind::Victory => Some(Rgb::from_hsv((ms % 600) as f32 * 0.6, 1.0, 1.0)),
+            SignalKind::LowBattery => Some(if matches!(ms, 0..250 | 450..700) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+            SignalKind::CriticalBattery => Some(if matches!(ms, 0..250 | 450..700 | 900..1150) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+            // Rises, then fades out.
+            SignalKind::Charged => {
+                let x = ms as f32 / 1600.0;
+                Some(color.scale(1.0 - (2.0 * x - 1.0).abs()))
+            }
+            SignalKind::Disconnected => Some(if matches!(ms, 0..180 | 300..480) {
+                color
+            } else {
+                Rgb::BLACK
+            }),
+        }
+    }
+
+    /// Rumble strength `ms` into the signal.
+    fn rumble(self, ms: u64) -> u8 {
+        match self {
+            SignalKind::Reveal if ms < 150 => 90,
+            SignalKind::Victory if matches!(ms, 0..180 | 300..480) => 150,
+            SignalKind::LowBattery if matches!(ms, 0..130 | 450..580) => 110,
+            SignalKind::CriticalBattery if matches!(ms, 0..130 | 450..580 | 900..1030) => 140,
+            SignalKind::Disconnected if ms < 120 => 80,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Signal {
+    kind: SignalKind,
+    color: Rgb,
+    started: Instant,
+    rumble: bool,
+}
+
 /// What the input thread tells the engine besides the state snapshot. The
 /// engine only samples the state ~30 times a second, so a short press could
 /// fall between two samples; presses are counted here instead.
@@ -157,6 +250,9 @@ struct PadSink {
     ps: PsTap,
     events: Arc<InputEvents>,
     mute_down: bool,
+    history: Arc<InputHistory>,
+    /// Last input recorded in the history (buttons and direction).
+    last_input: u64,
 }
 
 impl InputSink for PadSink {
@@ -168,6 +264,13 @@ impl InputSink for PadSink {
                 self.version = v;
             }
         }
+        let now = Instant::now();
+        // Fighting-game input history: only changes, into a ring of atomics.
+        let input = history::pack_input(state);
+        if input != self.last_input {
+            self.last_input = input;
+            self.history.push(input, now);
+        }
         let mute = state.buttons.contains(Buttons::MUTE);
         if mute && !self.mute_down {
             self.events.mute_presses.fetch_add(1, Ordering::Relaxed);
@@ -175,9 +278,7 @@ impl InputSink for PadSink {
         self.mute_down = mute;
         if let Some(pad) = self.pad.as_mut() {
             let mut state = *state;
-            let ps = self
-                .ps
-                .filter(state.buttons.contains(Buttons::PS), Instant::now());
+            let ps = self.ps.filter(state.buttons.contains(Buttons::PS), now);
             state.buttons.set(Buttons::PS, ps);
             let x = self.mapper.map(&state);
             if self.last != Some(x) {
@@ -199,6 +300,17 @@ struct PadLinks {
     /// Mute presses already taken into account.
     mute_seen: u32,
     identify_until: Option<Instant>,
+    /// Light and rumble pattern playing now, if any.
+    signal: Option<Signal>,
+    /// Rumble strength last sent for a signal.
+    signal_rumble: u8,
+    /// Battery alerts already given while discharging: 0 none, 1 low, 2
+    /// critical.
+    battery_alerts: u8,
+    /// Charging state at the last tick (known once a full report came).
+    last_charging: Option<Charging>,
+    /// Inputs recorded by the input thread.
+    history: Arc<InputHistory>,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
 }
@@ -233,6 +345,67 @@ struct EngineShared {
     ui_refresh: AtomicBool,
     /// Set by [`Engine::shutdown`]: the threads stop and nothing reconnects.
     stopping: AtomicBool,
+    /// Controllers switched off on purpose, by identity, with when: their
+    /// disconnection is not announced.
+    switched_off: Mutex<HashMap<String, Instant>>,
+    /// Phones as controllers, while the app accepts them.
+    phones: Mutex<Option<Arc<PhoneServer>>>,
+    /// The phones changed: the UI gets the new list on the next tick.
+    phones_changed: AtomicBool,
+}
+
+/// Phones (as seen by the UI): whether they can join, the link and its QR
+/// code, and who is playing.
+#[derive(Debug, Clone, Serialize)]
+pub struct PhonesView {
+    pub running: bool,
+    pub url: Option<String>,
+    /// An SVG QR code of `url`.
+    pub qr: Option<String>,
+    pub phones: Vec<PhoneView>,
+    pub max: usize,
+}
+
+/// What the phone server needs from the engine: virtual controllers and
+/// the players' colors.
+struct PhoneLink(Arc<EngineShared>);
+
+impl PhoneHost for PhoneLink {
+    fn create_pad(
+        &self,
+        rumble: dualbridge_virtual::RumbleCallback,
+    ) -> Result<Box<dyn VirtualPad>, dualbridge_virtual::VirtualError> {
+        self.0
+            .virtual_backend
+            .lock()
+            .unwrap()
+            .create_xbox360(rumble)
+    }
+
+    fn style(&self, id: &str, index: usize) -> PhoneStyle {
+        let settings = self.0.settings.lock().unwrap();
+        let party = &settings.party;
+        match party.enabled.then(|| party.team_of(id)).flatten() {
+            Some(t) => PhoneStyle {
+                color: party.teams[t].color.to_hex(),
+                team: Some(party.teams[t].name.trim().to_string()).filter(|n| !n.is_empty()),
+                team_color: party.color_word(t),
+                team_number: Some(t as u8 + 1),
+            },
+            // Phones take the slot colors from the end, away from the
+            // controllers' (P1 blue, P2 red...).
+            None => PhoneStyle {
+                color: slot_color(8 - (index % 8) as u8).to_hex(),
+                team: None,
+                team_color: None,
+                team_number: None,
+            },
+        }
+    }
+
+    fn changed(&self) {
+        self.0.phones_changed.store(true, Ordering::Release);
+    }
 }
 
 /// Progress of HidHide changes, which need an elevated helper (UAC prompt).
@@ -246,6 +419,34 @@ struct HidingState {
     /// Check again for connected controllers that still need hiding (some
     /// may have connected while the helper was running).
     recheck: bool,
+}
+
+/// Something worth telling the user about a controller, shown in the app
+/// (the controllers flash on their own).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub slot: u8,
+    pub name: String,
+    pub percent: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    LowBattery,
+    CriticalBattery,
+    Charged,
+    Disconnected,
+}
+
+/// What a lighting tick found.
+#[derive(Debug, Default)]
+struct LightTick {
+    /// Wireless controllers idle for longer than the automatic switch-off
+    /// delay.
+    idle: Vec<u8>,
+    notices: Vec<Notice>,
 }
 
 /// Why a controller could not be switched off (shown in the UI).
@@ -287,6 +488,8 @@ pub struct ControllerView {
     pub mic_muted: bool,
     /// The controller has its own lighting instead of its profile's.
     pub custom_lighting: bool,
+    /// Inputs recorded so far: the history has something new when it grows.
+    pub inputs: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +542,65 @@ fn is_touched(s: &ControllerState) -> bool {
         || s.r2 > TRIGGER
 }
 
+/// Starts a battery alert on a controller when its battery crosses a level:
+/// low, then critical while discharging, and "charged" when charging ends.
+/// Returns the notice for the app (without the name), if any.
+fn battery_alert(
+    links: &mut PadLinks,
+    battery: &Battery,
+    settings: &Settings,
+    slot: u8,
+    now: Instant,
+) -> Option<Notice> {
+    let n = settings.notifications;
+    let before = links.last_charging.replace(battery.charging);
+    let discharging = battery.charging == Charging::Discharging;
+    if !discharging || battery.percent >= BATTERY_RESET {
+        links.battery_alerts = 0;
+    }
+    let (kind, notice, color) = if discharging && n.low_battery {
+        if battery.percent <= CRITICAL_BATTERY && links.battery_alerts < 2 {
+            links.battery_alerts = 2;
+            (
+                SignalKind::CriticalBattery,
+                NoticeKind::CriticalBattery,
+                Rgb::RED,
+            )
+        } else if battery.percent <= LOW_BATTERY && links.battery_alerts < 1 {
+            links.battery_alerts = 1;
+            (
+                SignalKind::LowBattery,
+                NoticeKind::LowBattery,
+                Rgb::new(255, 120, 0),
+            )
+        } else {
+            return None;
+        }
+    } else if n.charged && battery.charging == Charging::Full && before == Some(Charging::Charging)
+    {
+        (
+            SignalKind::Charged,
+            NoticeKind::Charged,
+            Rgb::new(0, 220, 60),
+        )
+    } else {
+        return None;
+    };
+    links.signal = Some(Signal {
+        kind,
+        color,
+        started: now,
+        // A charging controller sits on its cable: no need to vibrate.
+        rumble: n.vibrate && kind != SignalKind::Charged,
+    });
+    Some(Notice {
+        kind: notice,
+        slot,
+        name: String::new(),
+        percent: battery.percent,
+    })
+}
+
 fn output_for(profile: &Profile, model: Model) -> OutputState {
     let (left, right) = if model.is_dualsense() {
         (profile.left_trigger, profile.right_trigger)
@@ -377,6 +639,9 @@ impl Engine {
             page_visible: AtomicBool::new(true),
             ui_refresh: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
+            switched_off: Mutex::new(HashMap::new()),
+            phones: Mutex::new(None),
+            phones_changed: AtomicBool::new(false),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -417,9 +682,12 @@ impl Engine {
         let mut last_conflicts: Option<Instant> = None;
         while !self.stopping() {
             let now = Instant::now();
-            let events = self.poll_once();
+            let (events, notices) = self.poll_with_notices();
             if !events.is_empty() {
                 let _ = app.emit("device-events", &events);
+            }
+            for n in notices {
+                let _ = app.emit("notice", n);
             }
             self.check_foreground();
             if last_conflicts.is_none_or(|t| now - t >= CONFLICTS_EVERY) {
@@ -449,12 +717,19 @@ impl Engine {
             let connected = !self.roster().is_empty();
             if connected && last_light.is_none_or(|t| now - t + LIGHT_SLACK >= LIGHT_FRAME) {
                 last_light = Some(now);
-                for slot in self.render_lighting(now) {
+                let tick = self.render_lighting(now);
+                for slot in tick.idle {
                     // Idle for too long: switch it off (best effort).
                     let _ = self.power_off(slot);
                 }
+                for n in tick.notices {
+                    let _ = app.emit("notice", n);
+                }
             }
             let ui = self.ui_active();
+            if ui && self.shared.phones_changed.swap(false, Ordering::AcqRel) {
+                let _ = app.emit("phones", self.phones_view());
+            }
             if ui {
                 let refresh = self.shared.ui_refresh.swap(false, Ordering::AcqRel);
                 if connected || ui_has_list || refresh {
@@ -518,28 +793,37 @@ impl Engine {
         self.shared.ui_refresh.store(true, Ordering::Release);
     }
 
-    /// Looks for connected and disconnected controllers, starts and stops
-    /// them, and returns what changed. Slow when a controller connects: only
-    /// the hotplug thread calls it.
+    #[cfg(test)]
     fn poll_once(&self) -> Vec<ManagerEvent> {
+        self.poll_with_notices().0
+    }
+
+    /// Looks for connected and disconnected controllers, starts and stops
+    /// them, and returns what changed, with the disconnections to announce.
+    /// Slow when a controller connects: only the hotplug thread calls it.
+    fn poll_with_notices(&self) -> (Vec<ManagerEvent>, Vec<Notice>) {
         let recheck = std::mem::take(&mut self.shared.hiding.lock().unwrap().recheck);
         if recheck {
             self.hide_connected(false);
         }
         let exclusive = self.shared.settings.lock().unwrap().exclusive_mode;
         let mut to_hide = Vec::new();
+        // Controllers that left for good in this poll: (slot, identity).
+        let mut gone = Vec::new();
+        // The roster before the poll still knows how they looked.
+        let before = self.roster();
         let events = {
             let mut manager = self.manager.lock().unwrap();
             // Checked with the lock held: after a shutdown nothing reconnects.
             if self.stopping() {
-                return Vec::new();
+                return Default::default();
             }
             let events = match manager.poll() {
                 Ok(e) => e,
-                Err(_) => return Vec::new(),
+                Err(_) => return Default::default(),
             };
             if events.is_empty() {
-                return events;
+                return Default::default();
             }
             for event in &events {
                 match event {
@@ -554,7 +838,7 @@ impl Engine {
                             to_hide.push(info.path.clone());
                         }
                     }
-                    ManagerEvent::Disconnected { info, .. } => {
+                    ManagerEvent::Disconnected { slot, info } => {
                         // The same controller may be back in this very poll
                         // (a quick replug, or Windows restarting the device
                         // once HidHide hid it). Its new links replaced the
@@ -565,6 +849,7 @@ impl Engine {
                         });
                         if !back {
                             self.shared.pads.lock().unwrap().remove(info.identity());
+                            gone.push((*slot, info.identity().to_string()));
                         }
                     }
                     // A controller's other connection (cable + Bluetooth):
@@ -579,7 +864,57 @@ impl Engine {
             events
         };
         self.change_hiding(to_hide, true, false);
-        events
+        let notices = self.announce_disconnections(&gone, &before);
+        (events, notices)
+    }
+
+    /// The other players' controllers flash in the color of each player whose
+    /// controller dropped, unless it was switched off on purpose.
+    fn announce_disconnections(&self, gone: &[(u8, String)], before: &Roster) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        if gone.is_empty() {
+            return notices;
+        }
+        let now = Instant::now();
+        let mut switched_off = self.shared.switched_off.lock().unwrap();
+        switched_off.retain(|_, t| now.duration_since(*t) < Duration::from_secs(20));
+        let settings = self.shared.settings.lock().unwrap();
+        if !settings.notifications.disconnect {
+            return notices;
+        }
+        let mut pads = self.shared.pads.lock().unwrap();
+        for (slot, identity) in gone {
+            if switched_off.remove(identity).is_some() {
+                continue;
+            }
+            let old = before.iter().find(|(_, c)| c.info.identity() == identity);
+            let name = settings
+                .controller_names
+                .get(identity)
+                .cloned()
+                .or_else(|| old.map(|(_, c)| c.info.model.display_name().to_string()))
+                .unwrap_or_default();
+            // Its light just before, if it was on; else its slot's color.
+            let lit = old
+                .map(|(_, c)| c.output().lightbar)
+                .filter(|c| *c != Rgb::BLACK);
+            let color = lit.unwrap_or_else(|| slot_color(*slot));
+            for links in pads.values_mut() {
+                links.signal = Some(Signal {
+                    kind: SignalKind::Disconnected,
+                    color,
+                    started: now,
+                    rumble: settings.notifications.vibrate,
+                });
+            }
+            notices.push(Notice {
+                kind: NoticeKind::Disconnected,
+                slot: *slot,
+                name,
+                percent: old.map(|(_, c)| c.snapshot().battery.percent).unwrap_or(0),
+            });
+        }
+        notices
     }
 
     /// Hides every connected controller that isn't hidden yet. `force`
@@ -700,11 +1035,11 @@ impl Engine {
         self.shared.conflicts.lock().unwrap().clone()
     }
 
-    /// Renders and sends every controller's lighting. Returns the slots of
-    /// wireless controllers idle for longer than the automatic switch-off
-    /// delay.
-    fn render_lighting(&self, now: Instant) -> Vec<u8> {
-        let mut idle = Vec::new();
+    /// Renders and sends every controller's lighting, and starts battery
+    /// alerts. Also finds wireless controllers idle for longer than the
+    /// automatic switch-off delay.
+    fn render_lighting(&self, now: Instant) -> LightTick {
+        let mut tick = LightTick::default();
         let time_ms = now.saturating_duration_since(self.started).as_millis() as u64;
         let roster = self.roster();
         let settings = self.shared.settings.lock().unwrap();
@@ -732,9 +1067,20 @@ impl Engine {
                 && c.info.transport == Transport::Bluetooth
                 && now - links.last_active >= idle_off
             {
-                idle.push(slot);
+                tick.idle.push(slot);
                 // Don't retry every tick if it can't be switched off.
                 links.last_active = now;
+            }
+
+            if snapshot.full {
+                if let Some(n) = battery_alert(links, &snapshot.battery, &settings, slot, now) {
+                    let name = settings
+                        .controller_names
+                        .get(c.info.identity())
+                        .cloned()
+                        .unwrap_or_else(|| c.info.model.display_name().to_string());
+                    tick.notices.push(Notice { name, ..n });
+                }
             }
 
             let profile = settings.profile_for(c.info.identity(), game.as_deref());
@@ -748,17 +1094,53 @@ impl Engine {
                     ..snapshot.battery
                 }
             };
+            // In party mode the controller shows its team's color, even with
+            // the battery saver on: telling teams apart is the point.
+            let team = settings.party.color_of(c.info.identity());
             let ctx = LightingContext {
                 time_ms,
                 slot,
                 battery,
                 mic_muted: links.mic_muted,
+                team,
             };
             let lighting = settings.lighting_for(c.info.identity(), game.as_deref());
             let mut frame = lighting.render(&ctx);
             if settings.battery_saver {
-                frame.lightbar = Rgb::BLACK;
+                if team.is_none() {
+                    frame.lightbar = Rgb::BLACK;
+                }
                 frame.player_led_brightness = PlayerLedBrightness::Low;
+            }
+            // A signal (team reveal, victory...) plays over the lighting.
+            // Controllers without a lightbar (Switch Pro) flash their player
+            // LEDs instead.
+            let mut signal_rumble = 0;
+            if let Some(sig) = links.signal {
+                let t = now.saturating_duration_since(sig.started);
+                if t < sig.kind.length() {
+                    let ms = t.as_millis() as u64;
+                    if let Some(light) = sig.kind.light(sig.color, ms) {
+                        frame.lightbar = light;
+                        frame.player_leds = if light == Rgb::BLACK {
+                            PlayerLeds::OFF
+                        } else {
+                            PlayerLeds::ALL
+                        };
+                    }
+                    if sig.rumble {
+                        signal_rumble = sig.kind.rumble(ms);
+                    }
+                } else {
+                    links.signal = None;
+                }
+            }
+            if signal_rumble != links.signal_rumble {
+                links.signal_rumble = signal_rumble;
+                c.update_output(|o| {
+                    o.rumble_strong = signal_rumble;
+                    o.rumble_weak = signal_rumble;
+                });
             }
             let identifying = links.identify_until.is_some_and(|t| now < t);
             if identifying {
@@ -792,7 +1174,7 @@ impl Engine {
                 }
             });
         }
-        idle
+        tick
     }
 
     /// Pushes the current profiles to every connected controller.
@@ -837,6 +1219,7 @@ impl Engine {
                     virtual_error: links.and_then(|l| l.virtual_error.clone()),
                     mic_muted: links.is_some_and(|l| l.mic_muted),
                     custom_lighting: settings.controller_lighting.contains_key(&id),
+                    inputs: links.map_or(0, |l| l.history.written()),
                     identity: id,
                 }
             })
@@ -930,13 +1313,20 @@ impl Engine {
         }
         if c.info.model.is_switch() {
             c.update_output(|o| o.power_off = true);
-            return Ok(());
+        } else {
+            let mac = c.info.serial.as_deref().unwrap_or_default();
+            bluetooth::disconnect(mac).map_err(|e| match e {
+                bluetooth::PowerOffError::Unsupported => PowerOffError::Unsupported,
+                e => PowerOffError::Failed(e.to_string()),
+            })?;
         }
-        let mac = c.info.serial.as_deref().unwrap_or_default();
-        bluetooth::disconnect(mac).map_err(|e| match e {
-            bluetooth::PowerOffError::Unsupported => PowerOffError::Unsupported,
-            e => PowerOffError::Failed(e.to_string()),
-        })
+        // Switched off on purpose: its disconnection is not announced.
+        self.shared
+            .switched_off
+            .lock()
+            .unwrap()
+            .insert(c.info.identity().to_string(), Instant::now());
+        Ok(())
     }
 
     /// Switches every wireless controller off; returns how many.
@@ -947,10 +1337,154 @@ impl Engine {
             .count()
     }
 
+    /// A controller's last inputs, for the fighting-game input display.
+    pub fn input_history(&self, identity: &str) -> Option<HistoryView> {
+        let pads = self.shared.pads.lock().unwrap();
+        let h = &pads.get(identity)?.history;
+        Some(HistoryView {
+            now: h.now_ms(Instant::now()),
+            entries: h.entries(),
+        })
+    }
+
     pub fn reset_latency(&self, slot: u8) {
         if let Some(c) = self.controller(slot) {
             c.latency.reset_max();
         }
+    }
+
+    /// Plays a signal on the connected controllers of the players `color`
+    /// picks (it returns the signal's color for them).
+    fn signal(&self, kind: SignalKind, color: impl Fn(&Settings, &str) -> Option<Rgb>) {
+        let server = self.shared.phones.lock().unwrap().clone();
+        let phone_ids = server.as_ref().map(|s| s.ids()).unwrap_or_default();
+        let now = Instant::now();
+        let phone_colors: Vec<(String, Rgb)> = {
+            let settings = self.shared.settings.lock().unwrap();
+            let mut pads = self.shared.pads.lock().unwrap();
+            for (identity, links) in pads.iter_mut() {
+                if let Some(color) = color(&settings, identity) {
+                    links.signal = Some(Signal {
+                        kind,
+                        color,
+                        started: now,
+                        rumble: true,
+                    });
+                }
+            }
+            phone_ids
+                .into_iter()
+                .filter_map(|id| color(&settings, &id).map(|c| (id, c)))
+                .collect()
+        };
+        // Phones flash their screen and vibrate.
+        let page_kind = match kind {
+            SignalKind::Reveal => "reveal",
+            SignalKind::Victory => "victory",
+            _ => return,
+        };
+        if let Some(server) = server {
+            for (id, c) in phone_colors {
+                server.signal(&id, page_kind, c.to_hex());
+            }
+        }
+    }
+
+    /// Every player connected now, by identity: controllers, then phones.
+    fn players(&self) -> Vec<String> {
+        let mut players: Vec<String> = self
+            .roster()
+            .iter()
+            .map(|(_, c)| c.info.identity().to_string())
+            .collect();
+        if let Some(server) = self.shared.phones.lock().unwrap().as_ref() {
+            players.extend(server.ids());
+        }
+        players
+    }
+
+    /// Lets phones join (a web page on the local network).
+    pub fn phones_start(&self) -> Result<PhonesView, String> {
+        {
+            let mut phones = self.shared.phones.lock().unwrap();
+            if phones.is_none() {
+                let host = Arc::new(PhoneLink(self.shared.clone()));
+                let server = PhoneServer::start(host)
+                    .map_err(|e| format!("could not listen on the network: {e}"))?;
+                *phones = Some(Arc::new(server));
+            }
+        }
+        self.shared.phones_changed.store(true, Ordering::Release);
+        Ok(self.phones_view())
+    }
+
+    /// Stops accepting phones; those playing are let go.
+    pub fn phones_stop(&self) -> PhonesView {
+        if let Some(server) = self.shared.phones.lock().unwrap().take() {
+            server.stop();
+        }
+        self.shared.phones_changed.store(true, Ordering::Release);
+        self.phones_view()
+    }
+
+    pub fn phones_view(&self) -> PhonesView {
+        let server = self.shared.phones.lock().unwrap().clone();
+        match server {
+            Some(s) => PhonesView {
+                running: true,
+                qr: phones::qr_svg(&s.url),
+                url: Some(s.url.clone()),
+                phones: s.phones(),
+                max: phones::MAX_PHONES,
+            },
+            None => PhonesView {
+                running: false,
+                url: None,
+                qr: None,
+                phones: Vec::new(),
+                max: phones::MAX_PHONES,
+            },
+        }
+    }
+
+    /// Sends a phone away.
+    pub fn phone_kick(&self, id: &str) -> bool {
+        let server = self.shared.phones.lock().unwrap().clone();
+        server.is_some_and(|s| s.kick(id))
+    }
+
+    /// Splits the connected players into teams at random, turns party mode
+    /// on and shows everyone their team on their controller.
+    pub fn party_shuffle(&self) -> Result<(), String> {
+        let players = self.players();
+        let seed = party::random_seed();
+        self.update_settings(|s| {
+            s.party.shuffle(&players, seed);
+            s.party.enabled = true;
+            Ok(())
+        })?;
+        self.party_reveal();
+        Ok(())
+    }
+
+    /// Flashes every player's controller in their team's color.
+    pub fn party_reveal(&self) {
+        self.signal(SignalKind::Reveal, |s, id| {
+            s.party.team_of(id).map(|t| s.party.teams[t].color)
+        });
+    }
+
+    /// One more win for a team: its players' controllers celebrate.
+    pub fn party_win(&self, team: usize) -> Result<(), String> {
+        self.update_settings(|s| {
+            let t = s.party.teams.get_mut(team).ok_or("unknown team")?;
+            t.wins = t.wins.saturating_add(1);
+            Ok(())
+        })?;
+        self.signal(SignalKind::Victory, |s, id| {
+            (s.party.team_of(id) == Some(team)).then_some(s.party.teams[team].color)
+        });
+        Ok(())
     }
 
     /// Stops every controller (unplugging the virtual pads) and the engine
@@ -960,6 +1494,9 @@ impl Engine {
     /// again.
     pub fn shutdown(&self) {
         self.shared.stopping.store(true, Ordering::Release);
+        if let Some(server) = self.shared.phones.lock().unwrap().take() {
+            server.stop();
+        }
         let mut manager = self.manager.lock().unwrap();
         manager.shutdown();
         self.publish_roster(&manager);
@@ -983,6 +1520,7 @@ impl EngineShared {
         let rumble = Arc::new(RumbleLink::default());
         rumble.set_profile(&profile);
         let events = Arc::new(InputEvents::default());
+        let history = Arc::new(InputHistory::default());
 
         let (pad, virtual_error) = match profile.virtual_kind {
             VirtualKind::None => (None, None),
@@ -1010,6 +1548,11 @@ impl EngineShared {
                 events: events.clone(),
                 mute_seen: 0,
                 identify_until: None,
+                signal: None,
+                signal_rumble: 0,
+                battery_alerts: 0,
+                last_charging: None,
+                history: history.clone(),
                 last_active: Instant::now(),
             },
         );
@@ -1022,6 +1565,8 @@ impl EngineShared {
             ps: PsTap::default(),
             events,
             mute_down: false,
+            history,
+            last_input: u64::MAX,
         };
         (Box::new(sink), output)
     }
@@ -1072,7 +1617,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(e.render_lighting(start).is_empty());
+        assert!(e.render_lighting(start).idle.is_empty());
         let usb = e.controller(2).unwrap();
         assert_eq!(usb.output().lightbar, Rgb::BLACK);
 
@@ -1085,10 +1630,11 @@ mod tests {
         .unwrap();
         assert!(e
             .render_lighting(start + Duration::from_secs(9 * 60))
+            .idle
             .is_empty());
         let later = start + Duration::from_secs(10 * 60 + 1);
-        assert_eq!(e.render_lighting(later), vec![1]);
-        assert!(e.render_lighting(later).is_empty());
+        assert_eq!(e.render_lighting(later).idle, vec![1]);
+        assert!(e.render_lighting(later).idle.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1409,6 +1955,277 @@ mod tests {
         });
         assert_eq!(result, Err("nope".into()));
         assert_eq!(e.settings(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn party_mode_lights_teams_and_celebrates() {
+        let (e, hid, _virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        hid.add(Model::DualShock4, Transport::Bluetooth, "b");
+        hid.add(Model::SwitchPro, Transport::Bluetooth, "c");
+        e.poll_once();
+        let start = Instant::now();
+        // Battery saver on: lights off outside party mode.
+        e.update_settings(|s| {
+            s.battery_saver = true;
+            Ok(())
+        })
+        .unwrap();
+
+        e.party_shuffle().unwrap();
+        let settings = e.settings();
+        assert!(settings.party.enabled);
+        let team_of = |id: &str| settings.party.team_of(id).unwrap();
+        let mut sizes = [0, 0];
+        for id in ["a", "b", "c"] {
+            sizes[team_of(id)] += 1;
+        }
+        sizes.sort();
+        assert_eq!(sizes, [1, 2]);
+
+        // The draw is revealed: three flashes of the team color, with a
+        // short rumble.
+        let a = e.controller(1).unwrap();
+        let red_or_blue = settings.party.teams[team_of("a")].color;
+        e.render_lighting(start + Duration::from_millis(50));
+        assert_eq!(a.output().lightbar, red_or_blue);
+        assert!(a.output().rumble_strong > 0);
+        e.render_lighting(start + Duration::from_millis(400));
+        assert_eq!(a.output().lightbar, Rgb::BLACK);
+        assert_eq!(a.output().rumble_strong, 0);
+
+        // Afterwards the team color stays, even with the battery saver on.
+        let later = start + Duration::from_secs(3);
+        e.render_lighting(later);
+        assert_eq!(a.output().lightbar, red_or_blue);
+        e.update_settings(|s| {
+            s.party.enabled = false;
+            Ok(())
+        })
+        .unwrap();
+        e.render_lighting(later);
+        assert_eq!(a.output().lightbar, Rgb::BLACK);
+
+        // A win: the score goes up and the winners' controllers celebrate.
+        let winners = team_of("a");
+        e.party_win(winners).unwrap();
+        assert_eq!(e.settings().party.teams[winners].wins, 1);
+        assert!(e.party_win(9).is_err());
+        let celebrating = |id: &str| {
+            e.shared
+                .pads
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|l| l.signal)
+                .is_some_and(|s| s.kind == SignalKind::Victory)
+        };
+        for id in ["a", "b", "c"] {
+            assert_eq!(celebrating(id), team_of(id) == winners, "{id}");
+        }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn phones_play_and_join_the_party() {
+        use tungstenite::Message;
+        let (e, hid, virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        assert!(!e.phones_view().running);
+        let view = e.phones_start().unwrap();
+        assert!(view.running && view.qr.is_some());
+        let url = view.url.unwrap();
+        let (port, token) = {
+            let rest = url.rsplit_once(':').unwrap().1;
+            let (port, query) = rest.split_once("/?k=").unwrap();
+            (port.to_string(), query.to_string())
+        };
+        let (mut ws, _) =
+            tungstenite::connect(format!("ws://127.0.0.1:{port}/ws?k={token}&id=t1&name=Tom"))
+                .unwrap();
+        crate::phones::tests::fail_instead_of_hanging(&ws);
+        let mut next = || loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                break serde_json::from_str::<serde_json::Value>(&t).unwrap();
+            }
+        };
+
+        // Its own virtual controller, and a color of its own.
+        let hello = next();
+        assert_eq!(hello["t"], "hello");
+        assert_eq!(hello["virtual"], true);
+        assert_eq!(hello["color"], slot_color(8).to_hex());
+        assert_eq!(virt.pads().len(), 2);
+        let phones = e.phones_view().phones;
+        assert_eq!(
+            (phones[0].id.as_str(), phones[0].name.as_str()),
+            ("phone-t1", "Tom")
+        );
+
+        // The draw puts it in a team: its screen flashes the team color.
+        e.party_shuffle().unwrap();
+        let settings = e.settings();
+        let team = settings.party.team_of("phone-t1").expect("the phone plays");
+        let color = settings.party.teams[team].color.to_hex();
+        let mut saw = (false, false);
+        while saw != (true, true) {
+            let m = next();
+            match m["t"].as_str() {
+                Some("signal") => {
+                    assert_eq!(
+                        (m["kind"].as_str(), m["color"].as_str()),
+                        (Some("reveal"), Some(color.as_str()))
+                    );
+                    saw.0 = true;
+                }
+                Some("style") => {
+                    assert_eq!(m["color"].as_str(), Some(color.as_str()));
+                    // Unnamed teams are called after their color.
+                    assert_eq!(m["team"], serde_json::Value::Null);
+                    assert_eq!(m["teamColor"].as_str(), settings.party.color_word(team));
+                    assert_eq!(m["teamNumber"].as_u64(), Some(team as u64 + 1));
+                    saw.1 = true;
+                }
+                _ => {}
+            }
+        }
+
+        // No more phones: it is told, and its controller is unplugged.
+        assert!(!e.phones_stop().running);
+        assert_eq!(next()["t"], "bye");
+        wait_until(|| virt.pads()[1].is_unplugged());
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A DualSense USB report with this battery status byte (level in the
+    /// low nibble, charging state in the high one).
+    fn dualsense_battery(status: u8) -> [u8; 64] {
+        let mut r = dualsense_report(false);
+        r[1 + 52] = status;
+        r
+    }
+
+    #[test]
+    fn battery_alerts_flash_once_per_level() {
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        let c = e.controller(1).unwrap();
+        let mut now = Instant::now();
+        let mut tick = |status: u8, percent: u8| {
+            pad.push_report(&dualsense_battery(status));
+            wait_until(|| c.snapshot().battery.percent == percent);
+            now += Duration::from_secs(1);
+            e.render_lighting(now).notices
+        };
+        let kinds = |n: Vec<Notice>| n.into_iter().map(|n| n.kind).collect::<Vec<_>>();
+
+        assert!(tick(0x02, 25).is_empty());
+        // 15 %: one alert, not one per tick.
+        let n = tick(0x01, 15);
+        assert_eq!(kinds(n.clone()), [NoticeKind::LowBattery]);
+        assert_eq!(
+            (n[0].slot, n[0].percent, n[0].name.as_str()),
+            (1, 15, "DualSense")
+        );
+        assert!(tick(0x01, 15).is_empty());
+        // It flashes and vibrates.
+        let sig = e.shared.pads.lock().unwrap()["a"].signal.unwrap();
+        assert_eq!(sig.kind, SignalKind::LowBattery);
+        e.render_lighting(sig.started + Duration::from_millis(50));
+        assert!(c.output().rumble_strong > 0);
+        assert_ne!(c.output().lightbar, Rgb::BLACK);
+        e.render_lighting(sig.started + Duration::from_millis(300));
+        assert_eq!(c.output().lightbar, Rgb::BLACK);
+        assert_eq!(c.output().rumble_strong, 0);
+
+        // 5 %: the last alert.
+        assert_eq!(kinds(tick(0x00, 5)), [NoticeKind::CriticalBattery]);
+        assert!(tick(0x00, 5).is_empty());
+        // Charging resets the alerts; done charging is announced once.
+        assert!(tick(0x13, 35).is_empty());
+        assert_eq!(kinds(tick(0x20, 100)), [NoticeKind::Charged]);
+        assert!(tick(0x20, 100).is_empty());
+        // Unplugged and low again: alerted again.
+        assert_eq!(kinds(tick(0x01, 15)), [NoticeKind::LowBattery]);
+
+        // Turned off in the settings: nothing.
+        e.update_settings(|s| {
+            s.notifications.low_battery = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(tick(0x13, 35).is_empty());
+        assert!(tick(0x00, 5).is_empty());
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn disconnections_are_announced_unless_on_purpose() {
+        let (e, hid, _virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        let b = hid.add(Model::DualShock4, Transport::Bluetooth, "b");
+        let pro = hid.add(Model::SwitchPro, Transport::Bluetooth, "c");
+        e.poll_once();
+        e.update_settings(|s| {
+            s.controller_names.insert("b".into(), "Léo".into());
+            Ok(())
+        })
+        .unwrap();
+        // P2's light is on: the others will flash in its color.
+        e.render_lighting(Instant::now());
+        let p2_color = e.controller(2).unwrap().output().lightbar;
+
+        b.disconnect();
+        let (_, notices) = e.poll_with_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            (notices[0].kind, notices[0].slot, notices[0].name.as_str()),
+            (NoticeKind::Disconnected, 2, "Léo")
+        );
+        let sig = e.shared.pads.lock().unwrap()["a"].signal.unwrap();
+        assert_eq!((sig.kind, sig.color), (SignalKind::Disconnected, p2_color));
+
+        // Switched off from the app: no announcement.
+        assert_eq!(e.power_off(2), Ok(()));
+        pro.disconnect();
+        let (events, notices) = e.poll_with_notices();
+        assert_eq!(events.len(), 1);
+        assert!(notices.is_empty());
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn input_history_follows_the_controller() {
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        let mut r = dualsense_report(false);
+        r[1..5].fill(128); // sticks centered
+        pad.push_report(&r);
+        r[1 + 7] = 0x20 | 0x08; // cross
+        pad.push_report(&r);
+        pad.push_report(&r); // same again: not a new input
+        r[1 + 7] = 0x08;
+        r[1] = 255; // stick right
+        pad.push_report(&r);
+        wait_until(|| e.controllers()[0].inputs == 3);
+        let h = e.input_history("a").unwrap();
+        let summary: Vec<(u8, Vec<&str>)> = h
+            .entries
+            .iter()
+            .map(|x| (x.dir, x.buttons.clone()))
+            .collect();
+        assert_eq!(summary, [(5, vec![]), (5, vec!["cross"]), (6, vec![])]);
+        assert!(h.now >= h.entries[2].t);
+        assert!(e.input_history("nobody").is_none());
+        e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -2,12 +2,14 @@
   import ControllerCard from "../lib/components/ControllerCard.svelte";
   import ControllerMirror from "../lib/components/ControllerMirror.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import PairDialog from "../lib/components/PairDialog.svelte";
   import PageHeader from "../lib/components/PageHeader.svelte";
   import { api } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
   import { app, change, toast } from "../lib/store.svelte";
 
   const wireless = $derived(app.controllers.some((c) => c.transport !== "usb"));
+  let pairing = $state(false);
 
   async function powerOffAll() {
     const n = await api.powerOffAll();
@@ -17,6 +19,10 @@
 
 <section class="page">
   <PageHeader num={1} title={t("controllers.title")} subtitle={t("controllers.subtitle")}>
+    <button onclick={() => (pairing = true)} title={t("pair.open.hint")}>
+      <Icon name="bluetooth" size={15} />
+      {t("pair.open")}
+    </button>
     <button
       class="saver"
       class:on={app.settings.battery_saver}
@@ -55,6 +61,12 @@
           <li><span class="n">03</span><span>{t("controllers.empty.switch")}</span></li>
         </ol>
         <p class="hint">{t("controllers.empty.then")}</p>
+        <div>
+          <button class="primary" onclick={() => (pairing = true)}>
+            <Icon name="bluetooth" size={15} />
+            {t("controllers.empty.pair")}
+          </button>
+        </div>
       </div>
     </div>
   {:else}
@@ -65,6 +77,10 @@
     </div>
   {/if}
 </section>
+
+{#if pairing}
+  <PairDialog onclose={() => (pairing = false)} />
+{/if}
 
 <style>
   .saver.on {

@@ -7,6 +7,8 @@ use dualbridge_core::lighting::LightingConfig;
 use dualbridge_core::profile::Profile;
 use serde::{Deserialize, Serialize};
 
+use crate::party::Party;
+
 pub const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +51,36 @@ pub struct Settings {
     /// Lighting chosen for one controller (by identity). It takes priority
     /// over the lighting of the controller's profile.
     pub controller_lighting: BTreeMap<String, LightingConfig>,
+    /// Party mode: teams, their colors and scores.
+    pub party: Party,
+    /// What controllers signal with their light (and vibration).
+    pub notifications: Notifications,
+}
+
+/// Alerts shown on the controllers themselves: they flash (and vibrate), so
+/// players notice without looking at the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    /// At 15 %, then at 5 %.
+    pub low_battery: bool,
+    /// The other controllers flash in the color of the player who left.
+    pub disconnect: bool,
+    /// Done charging.
+    pub charged: bool,
+    /// Vibrate as well as flash.
+    pub vibrate: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            low_battery: true,
+            disconnect: true,
+            charged: true,
+            vibrate: true,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -70,6 +102,8 @@ impl Default for Settings {
             assignments: BTreeMap::new(),
             controller_names: BTreeMap::new(),
             controller_lighting: BTreeMap::new(),
+            party: Party::default(),
+            notifications: Notifications::default(),
         }
     }
 }
@@ -111,6 +145,7 @@ impl Settings {
         }
         let names: Vec<String> = self.profiles.iter().map(|p| p.name.clone()).collect();
         self.assignments.retain(|_, p| names.contains(p));
+        self.party.normalize();
     }
 
     pub fn default_profile(&self) -> &Profile {

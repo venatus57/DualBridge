@@ -5,6 +5,9 @@ mod demo;
 mod elevate;
 mod engine;
 mod foreground;
+mod history;
+mod party;
+mod phones;
 mod settings;
 mod update;
 
@@ -186,6 +189,12 @@ pub fn run() {
             commands::assign_profile,
             commands::rename_controller,
             commands::set_controller_lighting,
+            commands::set_party,
+            commands::set_party_team_count,
+            commands::reset_party_scores,
+            commands::party_shuffle,
+            commands::party_reveal,
+            commands::party_win,
             commands::set_preferences,
             commands::hide_controllers_now,
             commands::swap_slots,
@@ -195,8 +204,18 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::reset_latency,
+            commands::input_history,
             commands::preview_lighting,
             commands::driver_status,
+            commands::bluetooth_scan,
+            commands::bluetooth_paired,
+            commands::bluetooth_pair,
+            commands::bluetooth_forget,
+            commands::open_bluetooth_settings,
+            commands::phones_view,
+            commands::phones_start,
+            commands::phones_stop,
+            commands::phone_kick,
             commands::install_driver,
         ])
         .run(tauri::generate_context!())

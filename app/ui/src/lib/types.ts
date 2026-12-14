@@ -110,6 +110,38 @@ export interface Profile {
   games: string[];
 }
 
+/** A party-mode team (`party::Team`). */
+export interface Team {
+  /** Empty: a default name is shown. */
+  name: string;
+  color: Rgb;
+  wins: number;
+}
+
+/** Party mode (`party::Party`). */
+export interface Party {
+  enabled: boolean;
+  teams: Team[];
+  /** Team index of each player, by identity. */
+  members: Record<string, number>;
+}
+
+/** Alerts shown on the controllers (`settings::Notifications`). */
+export interface Notifications {
+  low_battery: boolean;
+  disconnect: boolean;
+  charged: boolean;
+  vibrate: boolean;
+}
+
+/** Something that happened to a controller, from the `notice` event. */
+export interface Notice {
+  kind: "low_battery" | "critical_battery" | "charged" | "disconnected";
+  slot: number;
+  name: string;
+  percent: number;
+}
+
 export interface Settings {
   version: number;
   language: string | null;
@@ -128,6 +160,8 @@ export interface Settings {
   assignments: Record<string, string>;
   controller_names: Record<string, string>;
   controller_lighting: Record<string, LightingConfig>;
+  party: Party;
+  notifications: Notifications;
 }
 
 /** Why a controller could not be switched off (from `power_off_controller`). */
@@ -188,6 +222,62 @@ export interface ControllerView {
   virtual_error: string | null;
   mic_muted: boolean;
   custom_lighting: boolean;
+  /** Inputs recorded so far; grows when the history has something new. */
+  inputs: number;
+}
+
+/** A Bluetooth controller (`pairing::BtDevice`). */
+export interface BtDevice {
+  address: string;
+  name: string;
+  model: Model | null;
+  paired: boolean;
+  connected: boolean;
+}
+
+/** Why pairing failed (`pairing::PairError`). */
+export type PairError =
+  | { kind: "unsupported" | "no_radio" | "bad_address" | "not_found" | "cancelled" }
+  | { kind: "failed"; code: number };
+
+/** One input of the history (`history::HistoryEntry`). */
+export interface HistoryEntry {
+  /** Start, in ms. */
+  t: number;
+  /** Numpad notation: 5 neutral, 6 right, 2 down... */
+  dir: number;
+  buttons: string[];
+}
+
+export interface HistoryView {
+  /** Time now, in the same ms as the entries. */
+  now: number;
+  /** Oldest first. */
+  entries: HistoryEntry[];
+}
+
+/** A phone playing as a controller (`phones::PhoneView`). */
+export interface PhoneView {
+  /** "phone-…", the same every time that phone joins: its identity in party mode. */
+  id: string;
+  name: string;
+  /** 1-based, in order of arrival. */
+  number: number;
+  address: string;
+  has_virtual: boolean;
+  virtual_error: string | null;
+}
+
+/** Phones as controllers (`engine::PhonesView`). */
+export interface PhonesView {
+  /** Phones can join. */
+  running: boolean;
+  /** The link a phone opens. */
+  url: string | null;
+  /** An SVG QR code of that link. */
+  qr: string | null;
+  phones: PhoneView[];
+  max: number;
 }
 
 export type BackendStatus = "ready" | "driver_missing" | "unsupported";
@@ -217,6 +307,7 @@ export interface PreferencesPatch {
   check_updates?: boolean;
   battery_saver?: boolean;
   idle_off_minutes?: number;
+  notifications?: Notifications;
 }
 
 /** A newer release found on GitHub. */

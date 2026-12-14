@@ -171,7 +171,7 @@
 </script>
 
 <section class="page">
-  <PageHeader num={2} title={t("lighting.title")} subtitle={t("lighting.subtitle")}>
+  <PageHeader num={3} title={t("lighting.title")} subtitle={t("lighting.subtitle")}>
     {#if !target}<ProfilePicker />{/if}
   </PageHeader>
 

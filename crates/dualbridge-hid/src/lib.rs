@@ -17,6 +17,7 @@ pub mod hidapi_backend;
 pub mod latency;
 pub mod manager;
 pub mod mock;
+pub mod pairing;
 mod priority;
 pub mod runtime;
 

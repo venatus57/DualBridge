@@ -1,6 +1,6 @@
 // Default values matching `Default` implementations on the Rust side.
 
-import type { LightingConfig, MappingConfig, Profile, Rgb, Settings } from "./types";
+import type { LightingConfig, MappingConfig, Party, Profile, Rgb, Settings } from "./types";
 
 export const SLOT_COLORS: Rgb[] = [
   { r: 0, g: 64, b: 255 },
@@ -12,6 +12,22 @@ export const SLOT_COLORS: Rgb[] = [
   { r: 140, g: 40, b: 255 },
   { r: 255, g: 210, b: 0 },
 ];
+
+/** Team colors, as `party::TEAM_COLORS`. */
+export const TEAM_COLORS: Rgb[] = [
+  { r: 255, g: 24, b: 24 },
+  { r: 0, g: 64, b: 255 },
+  { r: 0, g: 220, b: 60 },
+  { r: 255, g: 190, b: 0 },
+];
+
+export function defaultParty(): Party {
+  return {
+    enabled: false,
+    teams: TEAM_COLORS.slice(0, 2).map((color) => ({ name: "", color: { ...color }, wins: 0 })),
+    members: {},
+  };
+}
 
 export function defaultLighting(): LightingConfig {
   return {
@@ -84,6 +100,8 @@ export function defaultSettings(): Settings {
     assignments: {},
     controller_names: {},
     controller_lighting: {},
+    party: defaultParty(),
+    notifications: { low_battery: true, disconnect: true, charged: true, vibrate: true },
   };
 }
 

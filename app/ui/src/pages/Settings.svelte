@@ -37,7 +37,7 @@
 </script>
 
 <section class="page">
-  <PageHeader num={4} title={t("settings.title")} />
+  <PageHeader num={5} title={t("settings.title")} />
 
   <div class="cols">
     <div class="col">
@@ -57,6 +57,35 @@
         <Toggle label={t("settings.tray")} checked={s.minimize_to_tray} onchange={(v) => change(api.setPreferences({ minimize_to_tray: v }))} />
         <Toggle label={t("settings.startMinimized")} checked={s.start_minimized} onchange={(v) => change(api.setPreferences({ start_minimized: v }))} />
         <Toggle label={t("settings.autoProfile")} checked={s.auto_profile_switch} onchange={(v) => change(api.setPreferences({ auto_profile_switch: v }))} />
+      </div>
+
+      <div class="card stack">
+        <h2>{t("settings.alerts")}</h2>
+        <p class="hint">{t("settings.alerts.hint")}</p>
+        <Toggle
+          label={t("settings.alerts.lowBattery")}
+          hint={t("settings.alerts.lowBattery.hint")}
+          checked={s.notifications.low_battery}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, low_battery: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.disconnect")}
+          hint={t("settings.alerts.disconnect.hint")}
+          checked={s.notifications.disconnect}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, disconnect: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.charged")}
+          hint={t("settings.alerts.charged.hint")}
+          checked={s.notifications.charged}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, charged: v } }))}
+        />
+        <Toggle
+          label={t("settings.alerts.vibrate")}
+          hint={t("settings.alerts.vibrate.hint")}
+          checked={s.notifications.vibrate}
+          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, vibrate: v } }))}
+        />
       </div>
 
       <div class="card stack">

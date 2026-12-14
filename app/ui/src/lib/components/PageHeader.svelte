@@ -5,16 +5,17 @@
   // behind it.
   let {
     num,
+    total = 5,
     title,
     subtitle = "",
     children,
-  }: { num: number; title: string; subtitle?: string; children?: Snippet } = $props();
+  }: { num: number; total?: number; title: string; subtitle?: string; children?: Snippet } = $props();
 </script>
 
 <header class="page-header">
   <div class="ghost-wrap" aria-hidden="true"><span class="ghost">{title}</span></div>
   <div class="heading">
-    <span class="tag kicker"><b>0{num}</b> / 04</span>
+    <span class="tag kicker"><b>0{num}</b> / 0{total}</span>
     <h1>{title}</h1>
     {#if subtitle}<p class="sub">{subtitle}</p>{/if}
   </div>

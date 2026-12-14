@@ -108,6 +108,13 @@ The shared code (lighting, battery, profiles) already builds for macOS; nothing 
 - [ ] Keyboard/mouse mapping (Accessibility permission)
 - [ ] Investigate a virtual gamepad: requires Apple's HID virtual-device entitlement or DriverKit, and may not be feasible
 
+### M9 — Playing together
+- [x] Party mode: 2 to 4 teams, each controller lit in its team's color, random team draw revealed on the controllers, scoreboard with a celebration on the winners' controllers
+- [x] Notifications on the controller (low battery, a teammate's controller disconnecting, fully charged)
+- [x] Fighting-game input history (inputs with how many frames each lasted), recorded on the input thread into a lock-free ring
+- [x] Bluetooth pairing manager (pair and forget controllers from the app, Windows; needs a hardware test)
+- [x] A phone as an extra controller over Wi-Fi: a page served on the local network (QR code with a new code each time), up to 4 phones, each driving its own virtual Xbox controller, with vibration and party colors (needs a real Wi-Fi and ViGEmBus test)
+
 ### M8 — Installers and release
 - [x] NSIS installer hooks: install ViGEmBus and HidHide if missing
 - [ ] Confirm HidHide's redistribution terms (ViGEmBus is BSD-3-Clause)

@@ -3,7 +3,8 @@
 
 import { contrastText, fromHex, toHex } from "./color";
 import { SLOT_COLORS } from "./defaults";
-import type { ControllerView, LightingConfig, Rgb, Settings } from "./types";
+import { teamOf } from "./party";
+import type { ControllerView, LightingConfig, Party, PhoneView, Rgb, Settings } from "./types";
 
 /** Last vivid color seen per controller, used while its light is off. */
 const lastVivid = new Map<string, string>();
@@ -38,6 +39,21 @@ export function playerColor(c: Pick<ControllerView, "identity" | "slot" | "light
 /** Inline style setting `--pc` (player color) and `--pc-ink` (text on it). */
 export function playerStyle(c: Pick<ControllerView, "identity" | "slot" | "lightbar">): string {
   const pc = playerColor(c);
+  return `--pc:${pc};--pc-ink:${contrastText(pc)}`;
+}
+
+/**
+ * A phone's color, as its screen shows it: its team's in party mode, else
+ * the slot colors taken from the end (away from the controllers' P1 blue,
+ * P2 red...), like the backend.
+ */
+export function phoneColor(p: Pick<PhoneView, "id" | "number">, party: Party): string {
+  const team = party.enabled ? teamOf(party, p.id) : -1;
+  return team >= 0 ? toHex(party.teams[team].color) : slotColor(8 - ((p.number - 1) % 8));
+}
+
+export function phoneStyle(p: Pick<PhoneView, "id" | "number">, party: Party): string {
+  const pc = phoneColor(p, party);
   return `--pc:${pc};--pc-ink:${contrastText(pc)}`;
 }
 

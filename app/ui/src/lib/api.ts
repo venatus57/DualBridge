@@ -5,11 +5,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { hsv, lerp, scale, toHex } from "./color";
-import { defaultSettings, SLOT_COLORS } from "./defaults";
+import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
+  BtDevice,
   ControllerView,
   LightingConfig,
+  HistoryView,
+  Notice,
   Overview,
+  Party,
+  PhonesView,
+  PhoneView,
   PreferencesPatch,
   UpdateInfo,
   Profile,
@@ -20,12 +26,24 @@ export interface Api {
   getOverview(): Promise<Overview>;
   onControllers(cb: (list: ControllerView[]) => void): Promise<() => void>;
   onConflicts(cb: (programs: string[]) => void): Promise<() => void>;
+  /** Battery alerts and disconnections (the controllers flash on their own). */
+  onNotice(cb: (notice: Notice) => void): Promise<() => void>;
   saveProfile(profile: Profile, previousName: string | null): Promise<Settings>;
   deleteProfile(name: string): Promise<Settings>;
   assignProfile(identity: string, profile: string): Promise<Settings>;
   renameController(identity: string, name: string): Promise<Settings>;
   setControllerLighting(identity: string, lighting: LightingConfig | null): Promise<Settings>;
   setPreferences(patch: PreferencesPatch): Promise<Settings>;
+  /** Party mode: teams, members, scores, on or off. */
+  setParty(party: Party): Promise<Settings>;
+  setPartyTeamCount(count: number): Promise<Settings>;
+  resetPartyScores(): Promise<Settings>;
+  /** Draws the teams among the connected players; controllers flash their team. */
+  partyShuffle(): Promise<Settings>;
+  /** Each controller flashes its team's color. */
+  partyReveal(): Promise<void>;
+  /** One more win for a team; its controllers celebrate. */
+  partyWin(team: number): Promise<Settings>;
   swapSlots(a: number, b: number): Promise<boolean>;
   hideControllersNow(): Promise<void>;
   identify(slot: number): Promise<boolean>;
@@ -38,8 +56,25 @@ export interface Api {
   installUpdate(update: UpdateInfo): Promise<void>;
   onUpdateProgress(cb: (percent: number) => void): Promise<() => void>;
   resetLatency(slot: number): Promise<void>;
+  /** A controller's last inputs, for the fighting-game input display. */
+  inputHistory(identity: string): Promise<HistoryView | null>;
   previewLighting(lighting: LightingConfig, slot: number, batteryPercent: number, durationMs: number, fps: number): Promise<string[]>;
   installDriver(driver: "vigembus" | "hidhide"): Promise<void>;
+  /** Controllers in pairing mode nearby, and paired ones (takes ~6 s). Rejects with a `PairError`. */
+  bluetoothScan(): Promise<BtDevice[]>;
+  bluetoothPaired(): Promise<BtDevice[]>;
+  bluetoothPair(address: string): Promise<void>;
+  bluetoothForget(address: string): Promise<void>;
+  openBluetoothSettings(): Promise<void>;
+  /** Phones as controllers: whether they can join, the link and who plays. */
+  phonesView(): Promise<PhonesView>;
+  /** Lets phones join over the local network. Rejects when no port is free. */
+  phonesStart(): Promise<PhonesView>;
+  /** Stops accepting phones; those playing are let go. */
+  phonesStop(): Promise<PhonesView>;
+  phoneKick(id: string): Promise<boolean>;
+  /** A phone joined or left. */
+  onPhones(cb: (view: PhonesView) => void): Promise<() => void>;
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
   openUrl(url: string): Promise<void>;
@@ -55,12 +90,19 @@ const tauriApi: Api = {
   getOverview: () => invoke("get_overview"),
   onControllers: (cb) => listen<ControllerView[]>("controllers", (e) => cb(e.payload)),
   onConflicts: (cb) => listen<string[]>("conflicts", (e) => cb(e.payload)),
+  onNotice: (cb) => listen<Notice>("notice", (e) => cb(e.payload)),
   saveProfile: (profile, previousName) => invoke("save_profile", { profile, previousName }),
   deleteProfile: (name) => invoke("delete_profile", { name }),
   assignProfile: (identity, profile) => invoke("assign_profile", { identity, profile }),
   renameController: (identity, name) => invoke("rename_controller", { identity, name }),
   setControllerLighting: (identity, lighting) => invoke("set_controller_lighting", { identity, lighting }),
   setPreferences: (patch) => invoke("set_preferences", { patch }),
+  setParty: (party) => invoke("set_party", { party }),
+  setPartyTeamCount: (count) => invoke("set_party_team_count", { count }),
+  resetPartyScores: () => invoke("reset_party_scores"),
+  partyShuffle: () => invoke("party_shuffle"),
+  partyReveal: () => invoke("party_reveal"),
+  partyWin: (team) => invoke("party_win", { team }),
   swapSlots: (a, b) => invoke("swap_slots", { a, b }),
   hideControllersNow: () => invoke("hide_controllers_now"),
   identify: (slot) => invoke("identify_controller", { slot }),
@@ -70,9 +112,20 @@ const tauriApi: Api = {
   installUpdate: (update) => invoke("install_update", { update }),
   onUpdateProgress: (cb) => listen<number>("update-progress", (e) => cb(e.payload)),
   resetLatency: (slot) => invoke("reset_latency", { slot }),
+  inputHistory: (identity) => invoke("input_history", { identity }),
   previewLighting: (lighting, slot, batteryPercent, durationMs, fps) =>
     invoke("preview_lighting", { lighting, slot, batteryPercent, durationMs, fps }),
   installDriver: (driver) => invoke("install_driver", { driver }),
+  bluetoothScan: () => invoke("bluetooth_scan"),
+  bluetoothPaired: () => invoke("bluetooth_paired"),
+  bluetoothPair: (address) => invoke("bluetooth_pair", { address }),
+  bluetoothForget: (address) => invoke("bluetooth_forget", { address }),
+  openBluetoothSettings: () => invoke("open_bluetooth_settings"),
+  phonesView: () => invoke("phones_view"),
+  phonesStart: () => invoke("phones_start"),
+  phonesStop: () => invoke("phones_stop"),
+  phoneKick: (id) => invoke("phone_kick", { id }),
+  onPhones: (cb) => listen<PhonesView>("phones", (e) => cb(e.payload)),
   async getAutostart() {
     const { isEnabled } = await import("@tauri-apps/plugin-autostart");
     return isEnabled();
@@ -91,6 +144,30 @@ const tauriApi: Api = {
 
 // ---------------------------------------------------------------------------
 // Browser demo backend
+
+/** A QR-code-looking picture for the demo (it encodes nothing). */
+function demoQr(): string {
+  const n = 25;
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  // The three corner squares: dark border, light ring, dark center.
+  const finder = (x: number, y: number, i: number, j: number) => {
+    const dx = i - x;
+    const dy = j - y;
+    if (dx < 0 || dy < 0 || dx > 6 || dy > 6) return null;
+    return Math.max(Math.abs(dx - 3), Math.abs(dy - 3)) !== 2;
+  };
+  let d = "";
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const corner = (i < 8 && j < 8) || (i >= n - 8 && j < 8) || (i < 8 && j >= n - 8);
+      const f = finder(0, 0, i, j) ?? finder(n - 7, 0, i, j) ?? finder(0, n - 7, i, j);
+      if (f ?? (!corner && random() < 0.5)) d += `M${i + 4} ${j + 4}h1v1h-1z`;
+    }
+  }
+  const size = n + 8;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#f2efe6"/><path d="${d}" fill="#0f0f13"/></svg>`;
+}
 
 /** Approximation of `LightingConfig::render`, for the browser demo only. */
 function demoRender(l: LightingConfig, t: number, slot: number, battery: number): string {
@@ -150,6 +227,27 @@ function createDemoApi(): Api {
   // Add "?empty" to the URL to start with no controller.
   const order = location.search.includes("empty") ? [] : [0, 1, 2];
 
+  // Input history, recorded from the simulated inputs like the backend does.
+  const histories = new Map<string, HistoryView["entries"]>();
+  const counts = new Map<string, number>();
+  function record(identity: string, t: number, buttons: string[], lx: number, ly: number) {
+    const push = (v: number, lo: boolean) => (lo ? v <= 64 : v >= 192);
+    const dpad = (d: string) => buttons.includes(`dpad_${d}`);
+    const right = push(lx, false) || (lx > 64 && lx < 192 && dpad("right"));
+    const left = push(lx, true) || (lx > 64 && lx < 192 && dpad("left"));
+    const up = push(ly, true) || (ly > 64 && ly < 192 && dpad("up"));
+    const down = push(ly, false) || (ly > 64 && ly < 192 && dpad("down"));
+    const dir = 1 + (left && !right ? 0 : right && !left ? 2 : 1) + 3 * (up && !down ? 2 : down && !up ? 0 : 1);
+    const held = buttons.filter((b) => !b.startsWith("dpad_"));
+    const list = histories.get(identity) ?? [];
+    const last = list[list.length - 1];
+    if (last && last.dir === dir && last.buttons.join() === held.join()) return;
+    list.push({ t: Math.round(t), dir, buttons: held });
+    if (list.length > 64) list.shift();
+    histories.set(identity, list);
+    counts.set(identity, (counts.get(identity) ?? 0) + 1);
+  }
+
   const controllers = (): ControllerView[] => {
     const t = performance.now() - start;
     const s = t / 1000;
@@ -163,6 +261,7 @@ function createDemoApi(): Api {
       const ax = (v: number) => Math.round(128 + Math.max(-1, Math.min(1, v)) * 127);
       const names = ["cross", "circle", "square", "triangle", "l1", "r1", "dpad_up", "dpad_right"];
       const pressed = (s + i * 0.37) % 1.1 < 0.3 ? [names[Math.floor(s / 1.1 + i * 3) % names.length]] : [];
+      record(identity, t, pressed, ax(Math.cos(s * 1.2 + i)), ax(Math.sin(s * 1.2 + i)));
       return {
         slot,
         identity,
@@ -171,9 +270,7 @@ function createDemoApi(): Api {
         model_name: k.name,
         transport: k.transport,
         battery: { percent: battery, charging: k.charging, cable: k.transport === "usb" },
-        lightbar: settings.battery_saver
-          ? "#000000"
-          : demoRender(settings.controller_lighting[identity] ?? profile.lighting, t, slot, battery),
+        lightbar: demoLight(identity, settings.controller_lighting[identity] ?? profile.lighting, t, slot, battery),
         profile: profile.name,
         input: {
           buttons: pressed,
@@ -195,9 +292,42 @@ function createDemoApi(): Api {
         virtual_error: null,
         mic_muted: false,
         custom_lighting: identity in settings.controller_lighting,
+        inputs: counts.get(identity) ?? 0,
       } satisfies ControllerView;
     });
   };
+
+  // Party mode: the team color, even with the battery saver on.
+  function demoLight(identity: string, l: LightingConfig, t: number, slot: number, battery: number): string {
+    const team = settings.party.enabled ? settings.party.members[identity] : undefined;
+    if (team !== undefined && settings.party.teams[team]) {
+      const teamLight: LightingConfig = { ...l, effect: { type: "static", color: settings.party.teams[team].color } };
+      // No low-battery pulse over a team color, as in the backend.
+      return demoRender({ ...teamLight, low_battery: { ...l.low_battery, enabled: false } }, t, slot, battery);
+    }
+    return settings.battery_saver ? "#000000" : demoRender(l, t, slot, battery);
+  }
+
+  // Bluetooth: one controller waiting in pairing mode, two already paired.
+  const demoNearby: BtDevice = { address: "D0BCC1000003", name: "DualSense Wireless Controller", model: "dual_sense", paired: false, connected: false };
+  const demoPaired: BtDevice[] = [
+    { address: "A4AE12000001", name: "Wireless Controller", model: "dual_shock4", paired: true, connected: true },
+    { address: "98B6E9000002", name: "Pro Controller", model: "switch_pro", paired: true, connected: true },
+  ];
+
+  // Phones: a friend joins a moment after the QR code shows up.
+  let phonesOn = false;
+  let phonesCb: ((v: PhonesView) => void) | null = null;
+  let phoneTimer: ReturnType<typeof setTimeout> | undefined;
+  const demoPhones: Omit<PhoneView, "number">[] = [];
+  const phonesView = (): PhonesView => ({
+    running: phonesOn,
+    url: phonesOn ? "http://192.168.1.20:47820/?k=demo7k2m9q" : null,
+    qr: phonesOn ? demoQr() : null,
+    phones: demoPhones.map((p, i) => ({ ...p, number: i + 1 })),
+    max: 4,
+  });
+  const phonesChanged = () => phonesCb?.(phonesView());
 
   // Callers get copies, like they would from the real backend.
   const clone = (): Settings => JSON.parse(JSON.stringify(settings));
@@ -211,13 +341,16 @@ function createDemoApi(): Api {
         hidhide_installed: false,
         hidhide_error: null,
         platform: "windows",
-        version: "0.3.0",
+        version: "0.4.0",
         demo: true,
         active_game_profile: null,
         conflicts: [],
       };
     },
     async onConflicts() {
+      return () => {};
+    },
+    async onNotice() {
       return () => {};
     },
     async onControllers(cb) {
@@ -266,6 +399,42 @@ function createDemoApi(): Api {
       Object.assign(settings, patch);
       return clone();
     },
+    async setParty(party) {
+      settings.party = JSON.parse(JSON.stringify(party));
+      return clone();
+    },
+    async setPartyTeamCount(count) {
+      const teams = settings.party.teams;
+      const n = Math.max(2, Math.min(4, count));
+      while (teams.length < n) {
+        const used = teams.map((t) => toHex(t.color));
+        const color = TEAM_COLORS.find((c) => !used.includes(toHex(c))) ?? TEAM_COLORS[teams.length % 4];
+        teams.push({ name: "", color: { ...color }, wins: 0 });
+      }
+      teams.length = n;
+      for (const [id, team] of Object.entries(settings.party.members)) if (team >= n) delete settings.party.members[id];
+      return clone();
+    },
+    async resetPartyScores() {
+      for (const t of settings.party.teams) t.wins = 0;
+      return clone();
+    },
+    async partyShuffle() {
+      const players = [...order.map((i) => identities[i]), ...demoPhones.map((p) => p.id)].sort(
+        () => Math.random() - 0.5,
+      );
+      const n = settings.party.teams.length;
+      const first = Math.floor(Math.random() * n);
+      players.forEach((id, i) => (settings.party.members[id] = (first + i) % n));
+      settings.party.enabled = true;
+      return clone();
+    },
+    async partyReveal() {},
+    async partyWin(team) {
+      if (!settings.party.teams[team]) throw new Error("unknown team");
+      settings.party.teams[team].wins++;
+      return clone();
+    },
     async swapSlots(a, b) {
       [order[a - 1], order[b - 1]] = [order[b - 1], order[a - 1]];
       return true;
@@ -277,9 +446,9 @@ function createDemoApi(): Api {
     async checkUpdate() {
       if (!location.search.includes("update")) return null;
       return {
-        version: "0.4.0",
+        version: "0.5.0",
         page: "https://github.com/venatus57/DualBridge/releases",
-        asset: { name: "DualBridge_0.4.0_x64-setup.exe", url: "", size: 1, sha256: null },
+        asset: { name: "DualBridge_0.5.0_x64-setup.exe", url: "", size: 1, sha256: null },
       };
     },
     async installUpdate() {
@@ -306,11 +475,68 @@ function createDemoApi(): Api {
     },
     async hideControllersNow() {},
     async resetLatency() {},
+    async inputHistory(identity) {
+      const entries = histories.get(identity);
+      return entries ? { now: Math.round(performance.now() - start), entries: entries.map((e) => ({ ...e })) } : null;
+    },
     async previewLighting(lighting, slot, battery, durationMs, fps) {
       const frames = Math.max(1, Math.floor((durationMs * fps) / 1000));
       return Array.from({ length: frames }, (_, i) => demoRender(lighting, (i * 1000) / fps, slot, battery));
     },
     async installDriver() {},
+    async bluetoothScan() {
+      await new Promise((r) => setTimeout(r, 1500));
+      return [...(demoNearby.paired ? [] : [demoNearby]), ...demoPaired].map((d) => ({ ...d }));
+    },
+    async bluetoothPaired() {
+      return demoPaired.map((d) => ({ ...d }));
+    },
+    async bluetoothPair(address) {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (address === demoNearby.address && !demoNearby.paired) {
+        demoNearby.paired = true;
+        demoPaired.unshift(demoNearby);
+      }
+    },
+    async bluetoothForget(address) {
+      const i = demoPaired.findIndex((d) => d.address === address);
+      if (i < 0) throw { kind: "not_found" };
+      demoPaired[i].paired = false;
+      demoPaired.splice(i, 1);
+    },
+    async openBluetoothSettings() {},
+    async phonesView() {
+      return phonesView();
+    },
+    async phonesStart() {
+      if (!phonesOn) {
+        phonesOn = true;
+        clearTimeout(phoneTimer);
+        phoneTimer = setTimeout(() => {
+          if (!phonesOn || demoPhones.length) return;
+          demoPhones.push({ id: "phone-demo1", name: "Léa", address: "192.168.1.34", has_virtual: true, virtual_error: null });
+          phonesChanged();
+        }, 2500);
+      }
+      return phonesView();
+    },
+    async phonesStop() {
+      phonesOn = false;
+      clearTimeout(phoneTimer);
+      demoPhones.length = 0;
+      return phonesView();
+    },
+    async phoneKick(id) {
+      const i = demoPhones.findIndex((p) => p.id === id);
+      if (i < 0) return false;
+      demoPhones.splice(i, 1);
+      setTimeout(phonesChanged, 100);
+      return true;
+    },
+    async onPhones(cb) {
+      phonesCb = cb;
+      return () => (phonesCb = null);
+    },
     async getAutostart() {
       return false;
     },

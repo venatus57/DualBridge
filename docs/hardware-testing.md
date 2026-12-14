@@ -18,6 +18,18 @@ connection (USB / Bluetooth), and OS version.
 - [ ] Answering "No" to that permission prompt keeps DualBridge open, with a message and the banner still there; "Install" works again
 - [ ] Settings > About > "Check now" says "up to date" on the latest version
 
+## Bluetooth pairing (Windows)
+
+- [ ] Controllers > Pair, controller in pairing mode (fast flashing), Search:
+      it shows up under "Found nearby" with the right model, within ~6 s.
+- [ ] "Pair": no Windows window or notification asks anything; the
+      controller connects by itself and gets a card a few seconds later.
+- [ ] DualShock 4, DualSense and Pro Controller all pair this way.
+- [ ] A controller not in pairing mode: "Pair" reports it did not accept.
+- [ ] "Forget" (two clicks) removes it from Windows' Bluetooth devices; it
+      can then be paired again.
+- [ ] No Bluetooth adapter, or Bluetooth off: a clear message, no crash.
+
 ## Connection
 
 For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
@@ -59,6 +71,16 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 - [ ] "Sharp directions" on the left stick: in Brawlhalla, side attacks while running never come out as down attacks; diagonals only at real diagonals; nothing below the push threshold
 - [ ] Rapid trigger (on by default with sharp directions): a small push already moves; easing off releases; re-tapping side without going back to center dashes in Brawlhalla; no inputs from a resting stick
 
+## Input history
+
+- [ ] The history button on a card shows the last inputs, newest on top:
+      direction arrows for the stick and the D-pad, and the buttons with
+      their own names (✕ ○ □ △ on PlayStation, B A Y X on the Pro Controller).
+- [ ] A button tapped once lasts a few frames; holding it counts up live.
+- [ ] Brawlhalla: a quick "down + light attack" shows the down arrow and the
+      button on the same row or two consecutive rows, as pressed.
+- [ ] The latency shown on the card does not change with the history open.
+
 ## Lighting
 
 - [ ] The lightbar follows each effect (solid, breathing, rainbow, cycle,
@@ -70,6 +92,50 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       Bluetooth, every time (the first output report is sent again if the
       controller refuses it).
 - [ ] DualSense: a very short tap on the mute button still toggles the mic LED.
+
+## Alerts on the controller
+
+- [ ] At 15 % battery (on battery), the controller flashes orange twice and
+      vibrates twice, once; at 5 %, three red flashes and vibrations.
+- [ ] Charging until full: the controller glows green once (no vibration).
+- [ ] A controller that drops (battery empty, out of range): the others
+      flash twice in its color and the app says which one left. Switching it
+      off from the app shows nothing.
+- [ ] With "Vibrate" off, alerts only flash.
+
+## Party mode
+
+- [ ] "Draw teams": every controller flashes three times in its team's color
+      and vibrates briefly; then it stays in that color.
+- [ ] With the battery saver on, team colors still show; turning party mode
+      off brings the usual lighting (or the saver's lights off) back.
+- [ ] "Win": the winning team's controllers flash a fast rainbow and vibrate
+      twice; the others don't change.
+- [ ] Switch Pro Controller: its player LEDs flash during the draw and a win.
+
+## Phones as controllers (Windows)
+
+- [ ] "Let phones join" (Party page): Windows asks to allow DualBridge on
+      private networks; once allowed, the QR code and the link show.
+- [ ] An Android phone and an iPhone on the same Wi-Fi open the page by
+      scanning the QR code; after "Play" and turning the phone sideways, a
+      new Xbox controller appears in Windows (`joy.cpl`) and in a game.
+- [ ] Buttons, triggers and the stick work in a game (Brawlhalla) with an
+      acceptable delay; a finger sliding from A to B presses B; very quick
+      taps still count.
+- [ ] Game vibration makes an Android phone vibrate ("Buzz" on), and stops
+      with the game's. (iPhone browsers cannot vibrate.)
+- [ ] Up to 4 phones play at once; a 5th is told the game is full.
+- [ ] Reloading the page, or a short Wi-Fi drop: the phone comes back as the
+      same player (same team), and the old connection doesn't linger.
+- [ ] "Remove" sends a phone back to its join screen and its Xbox controller
+      disappears; "Stop" lets every phone go. A phone that is locked for more
+      than 5 seconds is let go too.
+- [ ] Party mode: phones are in the players list and the draw; their screen
+      flashes their team's color, and a fast rainbow when their team wins.
+- [ ] A QR code from before "Stop" shows "Link expired".
+- [ ] On a Wi-Fi network Windows calls "Public", phones cannot connect until
+      it is set to "Private" (or DualBridge is allowed on public networks).
 
 ## DualSense extras
 

@@ -8,6 +8,34 @@ use dualbridge_core::crc;
 use dualbridge_core::{Model, Transport};
 use dualbridge_hid::mock::{MockBackend, MockController};
 
+/// Bluetooth controllers "found nearby" in demo mode.
+pub fn bluetooth_devices(scan: bool) -> Vec<dualbridge_hid::pairing::BtDevice> {
+    use dualbridge_hid::pairing::{model_from_name, BtDevice};
+    let device = |address: &str, name: &str, paired: bool, connected: bool| BtDevice {
+        address: address.into(),
+        name: name.into(),
+        model: model_from_name(name),
+        paired,
+        connected,
+    };
+    let mut list = vec![
+        device("A4AE12000001", "Wireless Controller", true, true),
+        device("98B6E9000002", "Pro Controller", true, true),
+    ];
+    if scan {
+        list.insert(
+            0,
+            device(
+                "D0BCC1000003",
+                "DualSense Wireless Controller",
+                false,
+                false,
+            ),
+        );
+    }
+    list
+}
+
 pub fn enabled() -> bool {
     std::env::args().any(|a| a == "--demo")
         || std::env::var("DUALBRIDGE_DEMO").is_ok_and(|v| v != "0" && !v.is_empty())
