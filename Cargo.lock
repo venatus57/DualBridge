@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "dualbridge-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dualbridge-core",
  "dualbridge-hid",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "dualbridge-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "dualbridge-hid"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dualbridge-core",
  "hidapi",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "dualbridge-virtual"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dualbridge-core",
  "serde",
