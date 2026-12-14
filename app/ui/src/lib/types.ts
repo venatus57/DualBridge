@@ -256,6 +256,30 @@ export interface HistoryView {
   entries: HistoryEntry[];
 }
 
+/** A phone playing as a controller (`phones::PhoneView`). */
+export interface PhoneView {
+  /** "phone-…", the same every time that phone joins: its identity in party mode. */
+  id: string;
+  name: string;
+  /** 1-based, in order of arrival. */
+  number: number;
+  address: string;
+  has_virtual: boolean;
+  virtual_error: string | null;
+}
+
+/** Phones as controllers (`engine::PhonesView`). */
+export interface PhonesView {
+  /** Phones can join. */
+  running: boolean;
+  /** The link a phone opens. */
+  url: string | null;
+  /** An SVG QR code of that link. */
+  qr: string | null;
+  phones: PhoneView[];
+  max: number;
+}
+
 export type BackendStatus = "ready" | "driver_missing" | "unsupported";
 export type Platform = "windows" | "macos" | "linux";
 

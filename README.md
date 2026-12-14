@@ -23,6 +23,7 @@ DualBridge is an independent, open-source project inspired by DS4Windows. It is 
 - **Alerts on the controller**: it flashes and vibrates at 15 % and 5 % battery, glows green once charged, and the others flash when a player's controller drops
 - **Input history**, fighting-game style: every input with how many frames it lasted, to work on timings and combos
 - **Party mode**: teams in 2 to 4 colors shown on the controllers, a random team draw, and a scoreboard (the winners' controllers celebrate)
+- **Phones as controllers**: not enough controllers? Up to 4 phones on the same Wi-Fi scan a QR code and become Xbox controllers, with vibration (Android) and their team's color
 - **Automatic updates**, start with Windows, tray icon, French and English
 
 Some features still need testing on more controllers; reports are welcome (see the [hardware test checklist](docs/hardware-testing.md)). On macOS there is no virtual controller (it needs Apple's approval), but most games support these controllers natively.

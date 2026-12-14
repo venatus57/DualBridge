@@ -412,6 +412,30 @@ pub fn bluetooth_forget(engine: EngineState, address: String) -> Result<(), Pair
     pairing::forget(&address)
 }
 
+/// Phones as controllers: whether they can join, the link, who plays.
+#[tauri::command(async)]
+pub fn phones_view(engine: EngineState) -> crate::engine::PhonesView {
+    engine.phones_view()
+}
+
+/// Lets phones join over the local network.
+#[tauri::command(async)]
+pub fn phones_start(engine: EngineState) -> Result<crate::engine::PhonesView, String> {
+    engine.phones_start()
+}
+
+/// Stops accepting phones; those playing are let go.
+#[tauri::command(async)]
+pub fn phones_stop(engine: EngineState) -> crate::engine::PhonesView {
+    engine.phones_stop()
+}
+
+/// Sends a phone away.
+#[tauri::command(async)]
+pub fn phone_kick(engine: EngineState, id: String) -> bool {
+    engine.phone_kick(&id)
+}
+
 /// Opens the system's Bluetooth settings.
 #[tauri::command(async)]
 pub fn open_bluetooth_settings(app: AppHandle) -> Result<(), String> {

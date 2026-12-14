@@ -147,6 +147,20 @@ impl Party {
             t.wins = 0;
         }
     }
+
+    /// The preset color of a team ("red", "blue"...) when no other team
+    /// shares it: a team without a name is called after it ("The Reds").
+    pub fn color_word(&self, team: usize) -> Option<&'static str> {
+        const WORDS: [&str; MAX_TEAMS] = ["red", "blue", "green", "yellow"];
+        let color = self.teams.get(team)?.color;
+        if self.teams.iter().filter(|t| t.color == color).count() != 1 {
+            return None;
+        }
+        TEAM_COLORS
+            .iter()
+            .position(|&c| c == color)
+            .map(|i| WORDS[i])
+    }
 }
 
 /// Small, good-enough generator for a team draw (not for anything secret).
@@ -179,6 +193,21 @@ mod tests {
 
     fn players(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("pad{i}")).collect()
+    }
+
+    #[test]
+    fn teams_are_named_after_their_color() {
+        let mut p = Party::default();
+        assert_eq!(
+            (p.color_word(0), p.color_word(1)),
+            (Some("red"), Some("blue"))
+        );
+        assert_eq!(p.color_word(7), None);
+        // Two teams of the same color: neither is "the Reds".
+        p.teams[1].color = p.teams[0].color;
+        assert_eq!((p.color_word(0), p.color_word(1)), (None, None));
+        p.teams[1].color = Rgb::new(1, 2, 3);
+        assert_eq!((p.color_word(0), p.color_word(1)), (Some("red"), None));
     }
 
     #[test]

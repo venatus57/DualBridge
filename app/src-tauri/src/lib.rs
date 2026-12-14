@@ -7,6 +7,7 @@ mod engine;
 mod foreground;
 mod history;
 mod party;
+mod phones;
 mod settings;
 mod update;
 
@@ -211,6 +212,10 @@ pub fn run() {
             commands::bluetooth_pair,
             commands::bluetooth_forget,
             commands::open_bluetooth_settings,
+            commands::phones_view,
+            commands::phones_start,
+            commands::phones_stop,
+            commands::phone_kick,
             commands::install_driver,
         ])
         .run(tauri::generate_context!())

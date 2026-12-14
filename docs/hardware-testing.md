@@ -113,6 +113,30 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       twice; the others don't change.
 - [ ] Switch Pro Controller: its player LEDs flash during the draw and a win.
 
+## Phones as controllers (Windows)
+
+- [ ] "Let phones join" (Party page): Windows asks to allow DualBridge on
+      private networks; once allowed, the QR code and the link show.
+- [ ] An Android phone and an iPhone on the same Wi-Fi open the page by
+      scanning the QR code; after "Play" and turning the phone sideways, a
+      new Xbox controller appears in Windows (`joy.cpl`) and in a game.
+- [ ] Buttons, triggers and the stick work in a game (Brawlhalla) with an
+      acceptable delay; a finger sliding from A to B presses B; very quick
+      taps still count.
+- [ ] Game vibration makes an Android phone vibrate ("Buzz" on), and stops
+      with the game's. (iPhone browsers cannot vibrate.)
+- [ ] Up to 4 phones play at once; a 5th is told the game is full.
+- [ ] Reloading the page, or a short Wi-Fi drop: the phone comes back as the
+      same player (same team), and the old connection doesn't linger.
+- [ ] "Remove" sends a phone back to its join screen and its Xbox controller
+      disappears; "Stop" lets every phone go. A phone that is locked for more
+      than 5 seconds is let go too.
+- [ ] Party mode: phones are in the players list and the draw; their screen
+      flashes their team's color, and a fast rainbow when their team wins.
+- [ ] A QR code from before "Stop" shows "Link expired".
+- [ ] On a Wi-Fi network Windows calls "Public", phones cannot connect until
+      it is set to "Private" (or DualBridge is allowed on public networks).
+
 ## DualSense extras
 
 - [ ] Adaptive trigger effects (resistance, gun trigger, vibration) are felt

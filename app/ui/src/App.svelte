@@ -2,7 +2,8 @@
   import { onMount, untrack } from "svelte";
   import { api } from "./lib/api";
   import { locale, t, type Key } from "./lib/i18n.svelte";
-  import { playerColor, playerStyle } from "./lib/player";
+  import Icon from "./lib/components/Icon.svelte";
+  import { phoneStyle, playerColor, playerStyle } from "./lib/player";
   import { app, dismissToast, init, installUpdate, type Page } from "./lib/store.svelte";
   import Controllers from "./pages/Controllers.svelte";
   import Lighting from "./pages/Lighting.svelte";
@@ -19,6 +20,11 @@
   const NAV: Page[] = ["controllers", "party", "lighting", "profiles", "settings"];
   const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
   const bySlot = $derived(new Map(app.controllers.map((c) => [c.slot, c])));
+  // Phones take the free plates from the end, like their colors.
+  const phoneAt = $derived.by(() => {
+    const free = SLOTS.filter((s) => !bySlot.has(s)).reverse();
+    return new Map(app.phones.phones.slice(0, free.length).map((p, i) => [free[i], p]));
+  });
 
   const needsSetup = $derived(app.overview?.platform === "windows" && app.overview.virtual_status !== "ready");
 
@@ -190,13 +196,26 @@
   <footer class="lobby">
     <div class="lobby-title" title={t("lobby.hint")}>
       <span class="tag">{t("lobby.title")}</span>
-      <b class="lobby-count">{app.controllers.length}<span>/8</span></b>
+      <b class="lobby-count">{app.controllers.length + phoneAt.size}<span>/8</span></b>
     </div>
     <div class="plates">
       {#each SLOTS as s (s)}
         {@const c = bySlot.get(s)}
+        {@const phone = phoneAt.get(s)}
         <div class="slot">
-          {#if c}
+          {#if phone}
+            {#key phone.id}
+              <button
+                class="plate on phone"
+                style={phoneStyle(phone, app.settings.party)}
+                title="{t('phones.lobby', { n: phone.number })} · {phone.name}"
+                onclick={() => (app.page = "party")}
+              >
+                <span class="p"><Icon name="phone" size={17} />{phone.number}</span>
+                <span class="who">{phone.name}</span>
+              </button>
+            {/key}
+          {:else if c}
             {#key c.identity}
               <button
                 class="plate on"
@@ -693,6 +712,11 @@
   }
   .plate.low .hp span {
     animation: low 1.1s steps(2, jump-none) infinite;
+  }
+  .plate.phone .p {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
   .plate.free {
     isolation: isolate;

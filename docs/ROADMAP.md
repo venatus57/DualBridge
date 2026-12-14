@@ -113,7 +113,7 @@ The shared code (lighting, battery, profiles) already builds for macOS; nothing 
 - [x] Notifications on the controller (low battery, a teammate's controller disconnecting, fully charged)
 - [x] Fighting-game input history (inputs with how many frames each lasted), recorded on the input thread into a lock-free ring
 - [x] Bluetooth pairing manager (pair and forget controllers from the app, Windows; needs a hardware test)
-- [ ] A phone as an extra controller over Wi-Fi (a page on the phone drives a virtual Xbox controller)
+- [x] A phone as an extra controller over Wi-Fi: a page served on the local network (QR code with a new code each time), up to 4 phones, each driving its own virtual Xbox controller, with vibration and party colors (needs a real Wi-Fi and ViGEmBus test)
 
 ### M8 — Installers and release
 - [x] NSIS installer hooks: install ViGEmBus and HidHide if missing

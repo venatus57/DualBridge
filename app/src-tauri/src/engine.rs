@@ -41,6 +41,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::history::{self, HistoryView, InputHistory};
 use crate::party;
+use crate::phones::{self, PhoneHost, PhoneServer, PhoneStyle, PhoneView};
 use crate::settings::Settings;
 
 /// How often the UI gets a snapshot while its window is on screen (~60 Hz).
@@ -347,6 +348,64 @@ struct EngineShared {
     /// Controllers switched off on purpose, by identity, with when: their
     /// disconnection is not announced.
     switched_off: Mutex<HashMap<String, Instant>>,
+    /// Phones as controllers, while the app accepts them.
+    phones: Mutex<Option<Arc<PhoneServer>>>,
+    /// The phones changed: the UI gets the new list on the next tick.
+    phones_changed: AtomicBool,
+}
+
+/// Phones (as seen by the UI): whether they can join, the link and its QR
+/// code, and who is playing.
+#[derive(Debug, Clone, Serialize)]
+pub struct PhonesView {
+    pub running: bool,
+    pub url: Option<String>,
+    /// An SVG QR code of `url`.
+    pub qr: Option<String>,
+    pub phones: Vec<PhoneView>,
+    pub max: usize,
+}
+
+/// What the phone server needs from the engine: virtual controllers and
+/// the players' colors.
+struct PhoneLink(Arc<EngineShared>);
+
+impl PhoneHost for PhoneLink {
+    fn create_pad(
+        &self,
+        rumble: dualbridge_virtual::RumbleCallback,
+    ) -> Result<Box<dyn VirtualPad>, dualbridge_virtual::VirtualError> {
+        self.0
+            .virtual_backend
+            .lock()
+            .unwrap()
+            .create_xbox360(rumble)
+    }
+
+    fn style(&self, id: &str, index: usize) -> PhoneStyle {
+        let settings = self.0.settings.lock().unwrap();
+        let party = &settings.party;
+        match party.enabled.then(|| party.team_of(id)).flatten() {
+            Some(t) => PhoneStyle {
+                color: party.teams[t].color.to_hex(),
+                team: Some(party.teams[t].name.trim().to_string()).filter(|n| !n.is_empty()),
+                team_color: party.color_word(t),
+                team_number: Some(t as u8 + 1),
+            },
+            // Phones take the slot colors from the end, away from the
+            // controllers' (P1 blue, P2 red...).
+            None => PhoneStyle {
+                color: slot_color(8 - (index % 8) as u8).to_hex(),
+                team: None,
+                team_color: None,
+                team_number: None,
+            },
+        }
+    }
+
+    fn changed(&self) {
+        self.0.phones_changed.store(true, Ordering::Release);
+    }
 }
 
 /// Progress of HidHide changes, which need an elevated helper (UAC prompt).
@@ -581,6 +640,8 @@ impl Engine {
             ui_refresh: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             switched_off: Mutex::new(HashMap::new()),
+            phones: Mutex::new(None),
+            phones_changed: AtomicBool::new(false),
         });
         let status = shared.virtual_backend.lock().unwrap().status();
         *shared.virtual_status.lock().unwrap() = status;
@@ -666,6 +727,9 @@ impl Engine {
                 }
             }
             let ui = self.ui_active();
+            if ui && self.shared.phones_changed.swap(false, Ordering::AcqRel) {
+                let _ = app.emit("phones", self.phones_view());
+            }
             if ui {
                 let refresh = self.shared.ui_refresh.swap(false, Ordering::AcqRel);
                 if connected || ui_has_list || refresh {
@@ -1292,27 +1356,101 @@ impl Engine {
     /// Plays a signal on the connected controllers of the players `color`
     /// picks (it returns the signal's color for them).
     fn signal(&self, kind: SignalKind, color: impl Fn(&Settings, &str) -> Option<Rgb>) {
-        let settings = self.shared.settings.lock().unwrap();
-        let mut pads = self.shared.pads.lock().unwrap();
+        let server = self.shared.phones.lock().unwrap().clone();
+        let phone_ids = server.as_ref().map(|s| s.ids()).unwrap_or_default();
         let now = Instant::now();
-        for (identity, links) in pads.iter_mut() {
-            if let Some(color) = color(&settings, identity) {
-                links.signal = Some(Signal {
-                    kind,
-                    color,
-                    started: now,
-                    rumble: true,
-                });
+        let phone_colors: Vec<(String, Rgb)> = {
+            let settings = self.shared.settings.lock().unwrap();
+            let mut pads = self.shared.pads.lock().unwrap();
+            for (identity, links) in pads.iter_mut() {
+                if let Some(color) = color(&settings, identity) {
+                    links.signal = Some(Signal {
+                        kind,
+                        color,
+                        started: now,
+                        rumble: true,
+                    });
+                }
+            }
+            phone_ids
+                .into_iter()
+                .filter_map(|id| color(&settings, &id).map(|c| (id, c)))
+                .collect()
+        };
+        // Phones flash their screen and vibrate.
+        let page_kind = match kind {
+            SignalKind::Reveal => "reveal",
+            SignalKind::Victory => "victory",
+            _ => return,
+        };
+        if let Some(server) = server {
+            for (id, c) in phone_colors {
+                server.signal(&id, page_kind, c.to_hex());
             }
         }
     }
 
-    /// Every player connected now, by identity.
+    /// Every player connected now, by identity: controllers, then phones.
     fn players(&self) -> Vec<String> {
-        self.roster()
+        let mut players: Vec<String> = self
+            .roster()
             .iter()
             .map(|(_, c)| c.info.identity().to_string())
-            .collect()
+            .collect();
+        if let Some(server) = self.shared.phones.lock().unwrap().as_ref() {
+            players.extend(server.ids());
+        }
+        players
+    }
+
+    /// Lets phones join (a web page on the local network).
+    pub fn phones_start(&self) -> Result<PhonesView, String> {
+        {
+            let mut phones = self.shared.phones.lock().unwrap();
+            if phones.is_none() {
+                let host = Arc::new(PhoneLink(self.shared.clone()));
+                let server = PhoneServer::start(host)
+                    .map_err(|e| format!("could not listen on the network: {e}"))?;
+                *phones = Some(Arc::new(server));
+            }
+        }
+        self.shared.phones_changed.store(true, Ordering::Release);
+        Ok(self.phones_view())
+    }
+
+    /// Stops accepting phones; those playing are let go.
+    pub fn phones_stop(&self) -> PhonesView {
+        if let Some(server) = self.shared.phones.lock().unwrap().take() {
+            server.stop();
+        }
+        self.shared.phones_changed.store(true, Ordering::Release);
+        self.phones_view()
+    }
+
+    pub fn phones_view(&self) -> PhonesView {
+        let server = self.shared.phones.lock().unwrap().clone();
+        match server {
+            Some(s) => PhonesView {
+                running: true,
+                qr: phones::qr_svg(&s.url),
+                url: Some(s.url.clone()),
+                phones: s.phones(),
+                max: phones::MAX_PHONES,
+            },
+            None => PhonesView {
+                running: false,
+                url: None,
+                qr: None,
+                phones: Vec::new(),
+                max: phones::MAX_PHONES,
+            },
+        }
+    }
+
+    /// Sends a phone away.
+    pub fn phone_kick(&self, id: &str) -> bool {
+        let server = self.shared.phones.lock().unwrap().clone();
+        server.is_some_and(|s| s.kick(id))
     }
 
     /// Splits the connected players into teams at random, turns party mode
@@ -1356,6 +1494,9 @@ impl Engine {
     /// again.
     pub fn shutdown(&self) {
         self.shared.stopping.store(true, Ordering::Release);
+        if let Some(server) = self.shared.phones.lock().unwrap().take() {
+            server.stop();
+        }
         let mut manager = self.manager.lock().unwrap();
         manager.shutdown();
         self.publish_roster(&manager);
@@ -1883,6 +2024,79 @@ mod tests {
         for id in ["a", "b", "c"] {
             assert_eq!(celebrating(id), team_of(id) == winners, "{id}");
         }
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn phones_play_and_join_the_party() {
+        use tungstenite::Message;
+        let (e, hid, virt, dir) = engine();
+        hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        assert!(!e.phones_view().running);
+        let view = e.phones_start().unwrap();
+        assert!(view.running && view.qr.is_some());
+        let url = view.url.unwrap();
+        let (port, token) = {
+            let rest = url.rsplit_once(':').unwrap().1;
+            let (port, query) = rest.split_once("/?k=").unwrap();
+            (port.to_string(), query.to_string())
+        };
+        let (mut ws, _) =
+            tungstenite::connect(format!("ws://127.0.0.1:{port}/ws?k={token}&id=t1&name=Tom"))
+                .unwrap();
+        crate::phones::tests::fail_instead_of_hanging(&ws);
+        let mut next = || loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                break serde_json::from_str::<serde_json::Value>(&t).unwrap();
+            }
+        };
+
+        // Its own virtual controller, and a color of its own.
+        let hello = next();
+        assert_eq!(hello["t"], "hello");
+        assert_eq!(hello["virtual"], true);
+        assert_eq!(hello["color"], slot_color(8).to_hex());
+        assert_eq!(virt.pads().len(), 2);
+        let phones = e.phones_view().phones;
+        assert_eq!(
+            (phones[0].id.as_str(), phones[0].name.as_str()),
+            ("phone-t1", "Tom")
+        );
+
+        // The draw puts it in a team: its screen flashes the team color.
+        e.party_shuffle().unwrap();
+        let settings = e.settings();
+        let team = settings.party.team_of("phone-t1").expect("the phone plays");
+        let color = settings.party.teams[team].color.to_hex();
+        let mut saw = (false, false);
+        while saw != (true, true) {
+            let m = next();
+            match m["t"].as_str() {
+                Some("signal") => {
+                    assert_eq!(
+                        (m["kind"].as_str(), m["color"].as_str()),
+                        (Some("reveal"), Some(color.as_str()))
+                    );
+                    saw.0 = true;
+                }
+                Some("style") => {
+                    assert_eq!(m["color"].as_str(), Some(color.as_str()));
+                    // Unnamed teams are called after their color.
+                    assert_eq!(m["team"], serde_json::Value::Null);
+                    assert_eq!(m["teamColor"].as_str(), settings.party.color_word(team));
+                    assert_eq!(m["teamNumber"].as_u64(), Some(team as u64 + 1));
+                    saw.1 = true;
+                }
+                _ => {}
+            }
+        }
+
+        // No more phones: it is told, and its controller is unplugged.
+        assert!(!e.phones_stop().running);
+        assert_eq!(next()["t"], "bye");
+        wait_until(|| virt.pads()[1].is_unplugged());
         e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }

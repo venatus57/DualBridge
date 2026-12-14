@@ -14,6 +14,8 @@ import type {
   Notice,
   Overview,
   Party,
+  PhonesView,
+  PhoneView,
   PreferencesPatch,
   UpdateInfo,
   Profile,
@@ -64,6 +66,15 @@ export interface Api {
   bluetoothPair(address: string): Promise<void>;
   bluetoothForget(address: string): Promise<void>;
   openBluetoothSettings(): Promise<void>;
+  /** Phones as controllers: whether they can join, the link and who plays. */
+  phonesView(): Promise<PhonesView>;
+  /** Lets phones join over the local network. Rejects when no port is free. */
+  phonesStart(): Promise<PhonesView>;
+  /** Stops accepting phones; those playing are let go. */
+  phonesStop(): Promise<PhonesView>;
+  phoneKick(id: string): Promise<boolean>;
+  /** A phone joined or left. */
+  onPhones(cb: (view: PhonesView) => void): Promise<() => void>;
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
   openUrl(url: string): Promise<void>;
@@ -110,6 +121,11 @@ const tauriApi: Api = {
   bluetoothPair: (address) => invoke("bluetooth_pair", { address }),
   bluetoothForget: (address) => invoke("bluetooth_forget", { address }),
   openBluetoothSettings: () => invoke("open_bluetooth_settings"),
+  phonesView: () => invoke("phones_view"),
+  phonesStart: () => invoke("phones_start"),
+  phonesStop: () => invoke("phones_stop"),
+  phoneKick: (id) => invoke("phone_kick", { id }),
+  onPhones: (cb) => listen<PhonesView>("phones", (e) => cb(e.payload)),
   async getAutostart() {
     const { isEnabled } = await import("@tauri-apps/plugin-autostart");
     return isEnabled();
@@ -128,6 +144,30 @@ const tauriApi: Api = {
 
 // ---------------------------------------------------------------------------
 // Browser demo backend
+
+/** A QR-code-looking picture for the demo (it encodes nothing). */
+function demoQr(): string {
+  const n = 25;
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  // The three corner squares: dark border, light ring, dark center.
+  const finder = (x: number, y: number, i: number, j: number) => {
+    const dx = i - x;
+    const dy = j - y;
+    if (dx < 0 || dy < 0 || dx > 6 || dy > 6) return null;
+    return Math.max(Math.abs(dx - 3), Math.abs(dy - 3)) !== 2;
+  };
+  let d = "";
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const corner = (i < 8 && j < 8) || (i >= n - 8 && j < 8) || (i < 8 && j >= n - 8);
+      const f = finder(0, 0, i, j) ?? finder(n - 7, 0, i, j) ?? finder(0, n - 7, i, j);
+      if (f ?? (!corner && random() < 0.5)) d += `M${i + 4} ${j + 4}h1v1h-1z`;
+    }
+  }
+  const size = n + 8;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#f2efe6"/><path d="${d}" fill="#0f0f13"/></svg>`;
+}
 
 /** Approximation of `LightingConfig::render`, for the browser demo only. */
 function demoRender(l: LightingConfig, t: number, slot: number, battery: number): string {
@@ -275,6 +315,20 @@ function createDemoApi(): Api {
     { address: "98B6E9000002", name: "Pro Controller", model: "switch_pro", paired: true, connected: true },
   ];
 
+  // Phones: a friend joins a moment after the QR code shows up.
+  let phonesOn = false;
+  let phonesCb: ((v: PhonesView) => void) | null = null;
+  let phoneTimer: ReturnType<typeof setTimeout> | undefined;
+  const demoPhones: Omit<PhoneView, "number">[] = [];
+  const phonesView = (): PhonesView => ({
+    running: phonesOn,
+    url: phonesOn ? "http://192.168.1.20:47820/?k=demo7k2m9q" : null,
+    qr: phonesOn ? demoQr() : null,
+    phones: demoPhones.map((p, i) => ({ ...p, number: i + 1 })),
+    max: 4,
+  });
+  const phonesChanged = () => phonesCb?.(phonesView());
+
   // Callers get copies, like they would from the real backend.
   const clone = (): Settings => JSON.parse(JSON.stringify(settings));
 
@@ -366,7 +420,9 @@ function createDemoApi(): Api {
       return clone();
     },
     async partyShuffle() {
-      const players = order.map((i) => identities[i]).sort(() => Math.random() - 0.5);
+      const players = [...order.map((i) => identities[i]), ...demoPhones.map((p) => p.id)].sort(
+        () => Math.random() - 0.5,
+      );
       const n = settings.party.teams.length;
       const first = Math.floor(Math.random() * n);
       players.forEach((id, i) => (settings.party.members[id] = (first + i) % n));
@@ -449,6 +505,38 @@ function createDemoApi(): Api {
       demoPaired.splice(i, 1);
     },
     async openBluetoothSettings() {},
+    async phonesView() {
+      return phonesView();
+    },
+    async phonesStart() {
+      if (!phonesOn) {
+        phonesOn = true;
+        clearTimeout(phoneTimer);
+        phoneTimer = setTimeout(() => {
+          if (!phonesOn || demoPhones.length) return;
+          demoPhones.push({ id: "phone-demo1", name: "Léa", address: "192.168.1.34", has_virtual: true, virtual_error: null });
+          phonesChanged();
+        }, 2500);
+      }
+      return phonesView();
+    },
+    async phonesStop() {
+      phonesOn = false;
+      clearTimeout(phoneTimer);
+      demoPhones.length = 0;
+      return phonesView();
+    },
+    async phoneKick(id) {
+      const i = demoPhones.findIndex((p) => p.id === id);
+      if (i < 0) return false;
+      demoPhones.splice(i, 1);
+      setTimeout(phonesChanged, 100);
+      return true;
+    },
+    async onPhones(cb) {
+      phonesCb = cb;
+      return () => (phonesCb = null);
+    },
     async getAutostart() {
       return false;
     },

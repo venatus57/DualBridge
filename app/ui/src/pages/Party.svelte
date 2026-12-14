@@ -6,16 +6,32 @@
   import PageHeader from "../lib/components/PageHeader.svelte";
   import { t } from "../lib/i18n.svelte";
   import { teamName, teamOf } from "../lib/party";
-  import { playerStyle } from "../lib/player";
+  import { phoneStyle, playerStyle } from "../lib/player";
   import { app, change, toast } from "../lib/store.svelte";
-  import type { Party } from "../lib/types";
+  import type { ControllerView, Party, PhoneView } from "../lib/types";
 
   // Party mode: players split into teams, each controller lit in its team's
   // color, and the score of the night.
   const party = $derived(app.settings.party);
-  const players = $derived(app.controllers);
+
+  /** Someone who can be in a team: a controller or a phone. */
+  interface Player {
+    identity: string;
+    num: number;
+    name: string;
+    detail: string;
+    c: ControllerView | null;
+    p: PhoneView | null;
+  }
+  // Only what the roster shows is read here; colors are read where they are
+  // drawn, so the live lightbar doesn't rebuild the list.
+  const players: Player[] = $derived([
+    ...app.controllers.map((c) => ({ identity: c.identity, num: c.slot, name: c.name, detail: c.model_name, c, p: null })),
+    ...app.phones.phones.map((p) => ({ identity: p.id, num: p.number, name: p.name, detail: t("phones.kind"), c: null, p })),
+  ]);
+  const styleOf = (pl: Player) => (pl.c ? playerStyle(pl.c) : phoneStyle(pl.p!, party));
   const anyMember = $derived(players.some((c) => teamOf(party, c.identity) >= 0));
-  const hasPro = $derived(players.some((c) => c.model === "switch_pro"));
+  const hasPro = $derived(app.controllers.some((c) => c.model === "switch_pro"));
 
   // The team ahead, if one is strictly ahead.
   const leader = $derived.by(() => {
@@ -79,6 +95,40 @@
     }, 150);
   }
 
+  // Phones as controllers ----------------------------------------------
+  const phones = $derived(app.phones);
+  // Phones drive virtual Xbox controllers: Windows only.
+  const phonesUnsupported = $derived(app.overview?.virtual_status === "unsupported");
+  let phonesBusy = $state(false);
+
+  async function startPhones() {
+    phonesBusy = true;
+    try {
+      app.phones = await api.phonesStart();
+    } catch (e) {
+      toast(t("phones.startFailed", { msg: String(e) }), true);
+    } finally {
+      phonesBusy = false;
+    }
+  }
+
+  async function stopPhones() {
+    app.phones = await api.phonesStop();
+  }
+
+  async function kick(p: PhoneView) {
+    if (await api.phoneKick(p.id)) toast(t("phones.kicked", { name: p.name }));
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(phones.url ?? "");
+      toast(t("phones.copied"));
+    } catch {
+      // No clipboard: the link stays on screen.
+    }
+  }
+
   $effect(() => () => {
     untrack(() => {
       clearTimeout(celebrateTimer);
@@ -87,6 +137,10 @@
     });
   });
 </script>
+
+{#snippet tag(pl: { num: number; p: PhoneView | null }, size: number)}
+  {#if pl.p}<Icon name="phone" {size} />{pl.num}{:else}P{pl.num}{/if}
+{/snippet}
 
 <section class="page">
   <PageHeader num={2} title={t("party.title")} subtitle={t("party.subtitle")}>
@@ -185,8 +239,8 @@
             </button>
           </div>
           <ul class="members">
-            {#each members as c (c.identity)}
-              <li style={playerStyle(c)}><span class="p">P{c.slot}</span><span class="who">{c.name}</span></li>
+            {#each members as pl (pl.identity)}
+              <li style={styleOf(pl)}><span class="p">{@render tag(pl, 11)}</span><span class="who">{pl.name}</span></li>
             {:else}
               <li class="none">{t("party.noMembers")}</li>
             {/each}
@@ -210,17 +264,17 @@
       <p class="muted empty"><Icon name="users" size={16} /> {t("party.empty")}</p>
     {:else}
       <div class="roster">
-        {#each players as c (c.identity)}
-          {@const mine = teamOf(party, c.identity)}
-          <div class="player" style={playerStyle(c)}>
-            <span class="pnum">P{c.slot}</span>
+        {#each players as pl (pl.identity)}
+          {@const mine = teamOf(party, pl.identity)}
+          <div class="player" style={styleOf(pl)}>
+            <span class="pnum">{@render tag(pl, 15)}</span>
             <div class="who">
-              <b>{c.name}</b>
-              <span class="hint">{c.model_name}</span>
+              <b>{pl.name}</b>
+              <span class="hint">{pl.detail}</span>
             </div>
             <div class="spacer"></div>
-            <div class="pick" role="radiogroup" aria-label={c.name}>
-              <button type="button" role="radio" class="none" aria-checked={mine < 0} class:active={mine < 0} onclick={() => setTeam(c.identity, -1)}
+            <div class="pick" role="radiogroup" aria-label={pl.name}>
+              <button type="button" role="radio" class="none" aria-checked={mine < 0} class:active={mine < 0} onclick={() => setTeam(pl.identity, -1)}
                 >{t("party.noTeam")}</button
               >
               {#each party.teams as team, i (i)}
@@ -231,7 +285,7 @@
                   aria-checked={mine === i}
                   class:active={mine === i}
                   style="--tc:{hex};--tc-ink:{contrastText(hex)}"
-                  onclick={() => setTeam(c.identity, i)}>{teamName(party, i)}</button
+                  onclick={() => setTeam(pl.identity, i)}>{teamName(party, i)}</button
                 >
               {/each}
             </div>
@@ -241,6 +295,70 @@
     {/if}
     {#if hasPro}
       <p class="hint">{t("party.proNote")}</p>
+    {/if}
+  </div>
+
+  <div class="card stack phones" class:live={phones.running}>
+    <div class="row head">
+      <h2>{t("phones.title")}</h2>
+      {#if phones.running}
+        <span class="live-chip"><i></i>{t("phones.live")}</span>
+      {/if}
+      <div class="spacer"></div>
+      {#if phones.running}
+        <span class="tag">{t("phones.count", { n: phones.phones.length, max: phones.max })}</span>
+        <button class="ghost" onclick={stopPhones}>{t("phones.stop")}</button>
+      {:else}
+        <button class="primary" disabled={phonesBusy || phonesUnsupported} onclick={startPhones}>
+          <Icon name="phone" size={15} />
+          {t("phones.start")}
+        </button>
+      {/if}
+    </div>
+    <p class="hint">{t("phones.hint")}</p>
+    {#if phonesUnsupported}
+      <p class="hint bad">{t("phones.unsupported")}</p>
+    {/if}
+    {#if phones.running && phones.url}
+      <div class="join">
+        <div class="qr">
+          <!-- An SVG made by the backend from the link. -->
+          {@html phones.qr}
+        </div>
+        <div class="how">
+          <ol>
+            <li><span class="n">01</span><span>{t("phones.step1")}</span></li>
+            <li><span class="n">02</span><span>{t("phones.step2")}</span></li>
+            <li><span class="n">03</span><span>{t("phones.step3", { n: phones.max })}</span></li>
+          </ol>
+          <div class="link">
+            <code>{phones.url}</code>
+            <button class="ghost icon" title={t("phones.copy")} aria-label={t("phones.copy")} onclick={copyLink}>
+              <Icon name="copy" size={15} />
+            </button>
+          </div>
+          <p class="hint wifi"><Icon name="wifi" size={14} /><span>{t("phones.wifi")} {t("phones.newLink")}</span></p>
+        </div>
+      </div>
+      <div class="phone-list">
+        {#each phones.phones as p (p.id)}
+          <div class="phone" style={phoneStyle(p, party)}>
+            <span class="pnum"><Icon name="phone" size={15} />{p.number}</span>
+            <div class="who">
+              <b>{p.name}</b>
+              {#if p.has_virtual}
+                <span class="hint">{p.address}</span>
+              {:else}
+                <span class="hint bad">{t("phones.noVirtual")}</span>
+              {/if}
+            </div>
+            <div class="spacer"></div>
+            <button class="ghost" onclick={() => kick(p)}>{t("phones.kick")}</button>
+          </div>
+        {:else}
+          <p class="muted waiting"><i aria-hidden="true"></i>{t("phones.none")}</p>
+        {/each}
+      </div>
     {/if}
   </div>
 </section>
@@ -448,6 +566,9 @@
   }
   .members .p {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     padding: 1px 6px;
     background: var(--pc);
     color: var(--pc-ink);
@@ -535,6 +656,148 @@
     display: none;
   }
 
+  /* Phones ------------------------------------------------------------- */
+  .phones.live {
+    box-shadow: inset 3px 0 0 var(--volt);
+  }
+  .live-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--volt);
+    font-family: var(--font-mono);
+    font-stretch: 80%;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .live-chip i,
+  .waiting i {
+    width: 8px;
+    height: 8px;
+    transform: skewX(var(--skew));
+    background: var(--volt);
+    box-shadow: 0 0 10px var(--volt);
+    animation: blink 1.4s steps(2, jump-none) infinite;
+  }
+  .join {
+    display: flex;
+    gap: 22px;
+    align-items: flex-start;
+  }
+  .qr {
+    flex: none;
+    width: 184px;
+    padding: 8px;
+    background: #f2efe6;
+    box-shadow: 0 0 0 1px var(--line-2), 0 0 44px -14px var(--volt);
+  }
+  .qr :global(svg) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .how {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .how ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .how li {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    padding: 8px 12px;
+    background: var(--ink-2);
+  }
+  .how .n {
+    flex: none;
+    color: var(--volt);
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 900;
+    font-stretch: 62%;
+    font-size: 18px;
+    line-height: 1;
+  }
+  .link {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .link code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 7px 10px;
+    background: var(--ink-0);
+    border: 1px solid var(--line);
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    user-select: all;
+  }
+  .wifi {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .wifi :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .phone-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .phone {
+    display: flex;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 8px 14px;
+    background: var(--ink-2);
+    border-left: 3px solid var(--pc);
+    animation: arrive 0.45s var(--ease-punch) both;
+  }
+  .pnum {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .bad {
+    color: var(--warn);
+  }
+  .waiting {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  @keyframes blink {
+    50% {
+      opacity: 0.2;
+    }
+  }
+  @keyframes arrive {
+    from {
+      transform: translateX(-14px);
+      opacity: 0;
+    }
+  }
   @keyframes pop {
     from {
       transform: scale(1.5);
@@ -552,6 +815,11 @@
   @media (max-width: 1000px) {
     .teams {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 760px) {
+    .join {
+      flex-direction: column;
     }
   }
 </style>
