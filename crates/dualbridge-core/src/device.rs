@@ -62,6 +62,11 @@ impl Model {
         self == Model::SwitchPro
     }
 
+    /// PlayStation controllers have a touchpad (that also clicks).
+    pub fn has_touchpad(self) -> bool {
+        !self.is_switch()
+    }
+
     /// Human-readable product name.
     pub fn display_name(self) -> &'static str {
         match self {

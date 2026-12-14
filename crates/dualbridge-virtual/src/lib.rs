@@ -7,15 +7,21 @@
 //! programs that would add their own virtual controllers. [`mock`] records
 //! updates for tests.
 //!
+//! A controller's touchpad can also drive the system mouse
+//! ([`VirtualBackend::create_mouse`], Windows only for now: [`mouse`]).
+//!
 //! On macOS there is no virtual gamepad backend (it would need an Apple
 //! entitlement); [`default_backend`] returns an [`UnsupportedBackend`] there.
 
 use dualbridge_core::mapping::XInputState;
+use dualbridge_core::touchpad::MouseReport;
 use serde::Serialize;
 
 pub mod conflicts;
 pub mod hidhide;
 pub mod mock;
+#[cfg(windows)]
+pub mod mouse;
 #[cfg(windows)]
 pub mod vigem;
 
@@ -25,6 +31,10 @@ pub enum VirtualError {
     DriverMissing,
     #[error("virtual controllers are not supported on this platform")]
     Unsupported,
+    /// The system refused the input (for example, a window running as
+    /// administrator has the focus).
+    #[error("the system refused the input")]
+    Rejected,
     #[error("virtual controller error: {0}")]
     Other(String),
 }
@@ -54,6 +64,14 @@ pub trait VirtualPad: Send {
     }
 }
 
+/// The system mouse, moved by a controller's touchpad.
+pub trait VirtualMouse: Send {
+    /// Moves the pointer, scrolls and presses or releases buttons. Called on
+    /// the input thread: implementations must not allocate, log or block on
+    /// locks.
+    fn send(&mut self, report: &MouseReport) -> Result<(), VirtualError>;
+}
+
 pub trait VirtualBackend: Send {
     fn status(&mut self) -> BackendStatus;
     /// Plugs in a new virtual Xbox 360 controller.
@@ -61,6 +79,10 @@ pub trait VirtualBackend: Send {
         &mut self,
         rumble: RumbleCallback,
     ) -> Result<Box<dyn VirtualPad>, VirtualError>;
+    /// A handle on the system mouse. It needs no driver.
+    fn create_mouse(&mut self) -> Result<Box<dyn VirtualMouse>, VirtualError> {
+        Err(VirtualError::Unsupported)
+    }
 }
 
 /// Backend for platforms without virtual controller support.

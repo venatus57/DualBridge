@@ -100,11 +100,28 @@ impl ControllerShared {
     /// Changes the output state; the report is sent only if something changed.
     pub fn update_output(&self, f: impl FnOnce(&mut OutputState)) {
         let mut slot = self.output.lock().unwrap();
+        Self::change(&mut slot, &self.output_changed, f);
+    }
+
+    /// Like [`ControllerShared::update_output`], but gives up instead of
+    /// waiting while another thread is changing the output, so the input
+    /// thread can use it. Returns whether the change was made.
+    pub fn try_update_output(&self, f: impl FnOnce(&mut OutputState)) -> bool {
+        let mut slot = match self.output.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        Self::change(&mut slot, &self.output_changed, f);
+        true
+    }
+
+    fn change(slot: &mut OutputSlot, changed: &Condvar, f: impl FnOnce(&mut OutputState)) {
         let before = slot.state;
         f(&mut slot.state);
         if slot.state != before {
             slot.dirty = true;
-            self.output_changed.notify_one();
+            changed.notify_one();
         }
     }
 

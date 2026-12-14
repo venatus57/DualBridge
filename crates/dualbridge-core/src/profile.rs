@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::haptics::HapticsConfig;
 use crate::lighting::LightingConfig;
 use crate::mapping::MappingConfig;
 use crate::output::TriggerEffect;
@@ -37,6 +38,8 @@ pub struct Profile {
     pub rumble: bool,
     /// Rumble strength, 0 to 1.
     pub rumble_strength: f32,
+    /// Vibrations that answer the player's own actions.
+    pub haptics: HapticsConfig,
     /// DualSense adaptive trigger effects.
     pub left_trigger: TriggerEffect,
     pub right_trigger: TriggerEffect,
@@ -55,6 +58,7 @@ impl Default for Profile {
             virtual_kind: VirtualKind::Xbox360,
             rumble: true,
             rumble_strength: 1.0,
+            haptics: HapticsConfig::default(),
             left_trigger: TriggerEffect::Off,
             right_trigger: TriggerEffect::Off,
             games: Vec::new(),

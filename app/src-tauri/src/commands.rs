@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use dualbridge_core::haptics::{self, HapticEffect, HapticStyle, KnownGame};
 use dualbridge_core::lighting::{LightingConfig, LightingContext};
 use dualbridge_core::profile::Profile;
 use dualbridge_core::state::{Battery, Charging};
@@ -31,6 +32,9 @@ pub struct Overview {
     pub version: &'static str,
     pub demo: bool,
     pub active_game_profile: Option<String>,
+    /// The game being played, when DualBridge recognizes it (the "auto"
+    /// vibration style follows it).
+    pub known_game: Option<KnownGame>,
     /// Other controller programs running (DS4Windows...), which cause
     /// duplicates in games.
     pub conflicts: Vec<&'static str>,
@@ -58,7 +62,37 @@ pub fn get_overview(engine: EngineState) -> Overview {
         version: env!("CARGO_PKG_VERSION"),
         demo: engine.demo,
         active_game_profile: engine.active_game_profile(),
+        known_game: engine.known_game(),
         conflicts: engine.conflicts(),
+    }
+}
+
+/// A ready-made vibration style and its effects, by input name.
+#[derive(Serialize)]
+pub struct HapticPreset {
+    pub style: HapticStyle,
+    pub effects: &'static [(&'static str, HapticEffect)],
+}
+
+/// What the vibration settings offer: the ready-made styles and the games
+/// recognized by the "auto" style.
+#[derive(Serialize)]
+pub struct HapticsCatalog {
+    pub presets: Vec<HapticPreset>,
+    pub games: Vec<&'static str>,
+}
+
+#[tauri::command(async)]
+pub fn haptics_catalog() -> HapticsCatalog {
+    HapticsCatalog {
+        presets: HapticStyle::PRESETS
+            .iter()
+            .map(|&style| HapticPreset {
+                style,
+                effects: style.preset(),
+            })
+            .collect(),
+        games: haptics::known_game_names().collect(),
     }
 }
 
@@ -128,6 +162,40 @@ pub fn set_controller_lighting(
         Ok(())
     })?;
     Ok(engine.settings())
+}
+
+/// Makes a controller's touchpad move the mouse (`on`), or be a button again.
+#[tauri::command(async)]
+pub fn set_touch_mouse(
+    engine: EngineState,
+    identity: String,
+    on: bool,
+) -> Result<Settings, String> {
+    engine.set_touch_mouse(&identity, on)?;
+    Ok(engine.settings())
+}
+
+/// Counts presses of a button (by name) on a controller, from zero; `null`
+/// stops counting.
+#[tauri::command(async)]
+pub fn counter_set(
+    engine: EngineState,
+    identity: String,
+    button: Option<String>,
+) -> Result<(), String> {
+    engine.counter_set(&identity, button.as_deref())
+}
+
+/// Counts the next button pressed on a controller, from zero.
+#[tauri::command(async)]
+pub fn counter_capture(engine: EngineState, identity: String) {
+    engine.counter_capture(&identity);
+}
+
+/// Starts a controller's count over.
+#[tauri::command(async)]
+pub fn counter_reset(engine: EngineState, identity: String) {
+    engine.counter_reset(&identity);
 }
 
 /// Party mode: replaces the teams, their members and scores, and whether
@@ -207,6 +275,7 @@ pub struct PreferencesPatch {
     pub idle_off_minutes: Option<u32>,
     pub check_updates: Option<bool>,
     pub notifications: Option<Notifications>,
+    pub touch_mouse_speed: Option<f32>,
 }
 
 #[tauri::command(async)]
@@ -241,6 +310,9 @@ pub fn set_preferences(engine: EngineState, patch: PreferencesPatch) -> Result<S
         }
         if let Some(v) = patch.notifications {
             s.notifications = v;
+        }
+        if let Some(v) = patch.touch_mouse_speed {
+            s.touch_mouse_speed = v;
         }
         Ok(())
     })?;
