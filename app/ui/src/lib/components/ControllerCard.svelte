@@ -10,14 +10,17 @@
   import ControllerMirror from "./ControllerMirror.svelte";
   import Icon from "./Icon.svelte";
   import InputHistory from "./InputHistory.svelte";
+  import PressCounter from "./PressCounter.svelte";
 
   // A player card: the controller's number, name and battery bar, and a live
   // mirror of everything pressed on it.
   let { c }: { c: ControllerView } = $props();
 
   let renaming = $state(false);
-  /** The stage shows the input history instead of the controller. */
-  let showHistory = $state(false);
+  /** What the stage shows: the controller, its input history or its press counter. */
+  type View = "mirror" | "history" | "counter";
+  let view: View = $state("mirror");
+  const toggleView = (v: View) => (view = view === v ? "mirror" : v);
   let newName = $state("");
   let el: HTMLElement | undefined = $state();
   let spot = $state(false);
@@ -88,6 +91,11 @@
     }
   }
 
+  async function toggleMouse() {
+    const on = !c.touch_mouse;
+    if (await change(api.setTouchMouse(c.identity, on))) toast(t(on ? "mouse.on" : "mouse.off"));
+  }
+
   function startRename() {
     newName = c.name;
     renaming = true;
@@ -140,6 +148,9 @@
         {#if c.mic_muted}
           <span class="badge warn"><Icon name="mic" size={12} />{t("controller.micMuted")}</span>
         {/if}
+        {#if c.touch_mouse}
+          <span class="badge ok" title={t("mouse.hint")}><Icon name="mouse" size={12} />{t("mouse.badge")}</span>
+        {/if}
       </div>
     </div>
     <div class="moves">
@@ -170,21 +181,37 @@
         {teamName(app.settings.party, team)}
       </button>
     {/if}
-    {#if showHistory}
+    {#if view === "history"}
       <InputHistory {c} />
+    {:else if view === "counter"}
+      <PressCounter {c} />
     {:else}
       <ControllerMirror model={c.model} input={c.input} color={pc} light={c.lightbar} {leds} width={330} />
     {/if}
-    <button
-      class="ghost icon view-toggle"
-      class:on={showHistory}
-      aria-pressed={showHistory}
-      title={showHistory ? t("history.hide") : `${t("history.show")} · ${t("history.hint")}`}
-      aria-label={showHistory ? t("history.hide") : t("history.show")}
-      onclick={() => (showHistory = !showHistory)}
-    >
-      <Icon name={showHistory ? "gamepad" : "history"} size={17} />
-    </button>
+    <div class="views">
+      <button
+        class="ghost icon"
+        class:on={view === "history"}
+        aria-pressed={view === "history"}
+        title={view === "history" ? t("history.hide") : `${t("history.show")} · ${t("history.hint")}`}
+        aria-label={view === "history" ? t("history.hide") : t("history.show")}
+        onclick={() => toggleView("history")}
+      >
+        <Icon name="history" size={17} />
+      </button>
+      <!-- A dot while something is counted, even with another view shown. -->
+      <button
+        class="ghost icon"
+        class:on={view === "counter"}
+        class:counting={c.counter !== null && view !== "counter"}
+        aria-pressed={view === "counter"}
+        title={view === "counter" ? t("history.hide") : `${t("counter.show")} · ${t("counter.hint")}`}
+        aria-label={view === "counter" ? t("history.hide") : t("counter.show")}
+        onclick={() => toggleView("counter")}
+      >
+        <Icon name="target" size={17} />
+      </button>
+    </div>
   </div>
 
   <div class="controls">
@@ -213,6 +240,12 @@
         <Icon name="light" size={15} />
         {t("controller.editLighting")}
       </button>
+      {#if c.touch_mouse !== null}
+        <button class="mouse" class:on={c.touch_mouse} aria-pressed={c.touch_mouse} onclick={toggleMouse} title={t("mouse.hint")}>
+          <Icon name="mouse" size={15} />
+          {t("mouse.button")}
+        </button>
+      {/if}
       <button onclick={() => api.identify(c.slot)} title={t("controller.identify.hint")}>
         <Icon name="pulse" size={15} />
         {t("controller.identify")}
@@ -326,17 +359,34 @@
   .rename:focus-visible {
     opacity: 0.75;
   }
-  /* Switches the stage between the controller and the input history. */
-  .view-toggle {
+  /* Switches the stage between the controller, its input history and its
+     press counter. */
+  .views {
     position: absolute;
     top: 10px;
     right: 22px;
     z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .views button {
     color: var(--text-2);
   }
-  .view-toggle:hover,
-  .view-toggle.on {
+  .views button:hover,
+  .views button.on {
     color: var(--pc);
+  }
+  .views button.counting::after {
+    content: "";
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--pc);
+    box-shadow: 0 0 8px var(--pc);
   }
 
   /* Party mode: the player's team, flagged on the stage. */
@@ -527,6 +577,12 @@
   }
   .power:not(:disabled):hover {
     color: var(--hot);
+  }
+  /* The touchpad moves the mouse: the button stays lit. */
+  .mouse.on {
+    --b-bg: var(--pc);
+    --b-bg-hover: color-mix(in srgb, var(--pc) 85%, #fff);
+    color: var(--pc-ink);
   }
 
   footer {

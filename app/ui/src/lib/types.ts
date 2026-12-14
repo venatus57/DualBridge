@@ -97,6 +97,42 @@ export type TriggerEffect =
   | { mode: "vibration"; position: number; amplitude: number; frequency: number }
   | { mode: "raw"; bytes: number[] };
 
+/** What answers one input (`haptics::HapticEffect`). */
+export type HapticEffect = "none" | "tap" | "punch" | "heavy" | "double" | "charge" | "burst" | "engine";
+
+/** A set of effects for every input (`haptics::HapticStyle`). */
+export type HapticStyle = "off" | "auto" | "fighting" | "shooter" | "racing" | "light" | "custom";
+
+/** Smart vibrations: the controller answers the player's own actions (`haptics::HapticsConfig`). */
+export interface HapticsConfig {
+  style: HapticStyle;
+  /** 0 to 1. */
+  strength: number;
+  /** Makes weak game vibrations strong enough to be felt. */
+  boost_game: boolean;
+  /** Effects of the custom style, by input name (button names and "flick"). */
+  custom: Record<string, HapticEffect>;
+}
+
+/** A ready-made style and its effects (`commands::HapticPreset`). */
+export interface HapticPreset {
+  style: HapticStyle;
+  effects: [string, HapticEffect][];
+}
+
+/** What the vibration settings offer (`commands::HapticsCatalog`). */
+export interface HapticsCatalog {
+  presets: HapticPreset[];
+  /** Games the "auto" style recognizes. */
+  games: string[];
+}
+
+/** A game DualBridge recognizes (`haptics::KnownGame`). */
+export interface KnownGame {
+  name: string;
+  style: HapticStyle;
+}
+
 export interface Profile {
   version: number;
   name: string;
@@ -105,6 +141,7 @@ export interface Profile {
   virtual_kind: "xbox360" | "none";
   rumble: boolean;
   rumble_strength: number;
+  haptics: HapticsConfig;
   left_trigger: TriggerEffect;
   right_trigger: TriggerEffect;
   games: string[];
@@ -162,6 +199,10 @@ export interface Settings {
   controller_lighting: Record<string, LightingConfig>;
   party: Party;
   notifications: Notifications;
+  /** Controllers (identities) whose touchpad moves the mouse. */
+  touch_mouse: string[];
+  /** 1 is normal. */
+  touch_mouse_speed: number;
 }
 
 /** Why a controller could not be switched off (from `power_off_controller`). */
@@ -224,6 +265,21 @@ export interface ControllerView {
   custom_lighting: boolean;
   /** Inputs recorded so far; grows when the history has something new. */
   inputs: number;
+  /** Whether the touchpad moves the mouse; null when it can't (no touchpad, or not on this system). */
+  touch_mouse: boolean | null;
+  /** The press counter, when something is counted. */
+  counter: CounterView | null;
+}
+
+/** A controller's press counter (`counter::CounterView`). */
+export interface CounterView {
+  /** The button counted; null while waiting for the player to press it. */
+  button: string | null;
+  count: number;
+  /** Presses in the last second. */
+  speed: number;
+  /** Best presses per second so far. */
+  best: number;
 }
 
 /** A Bluetooth controller (`pairing::BtDevice`). */
@@ -293,6 +349,8 @@ export interface Overview {
   version: string;
   demo: boolean;
   active_game_profile: string | null;
+  /** The game being played, when DualBridge recognizes it. */
+  known_game: KnownGame | null;
   /** Other controller programs running (DS4Windows...). */
   conflicts: string[];
 }
@@ -308,6 +366,7 @@ export interface PreferencesPatch {
   battery_saver?: boolean;
   idle_off_minutes?: number;
   notifications?: Notifications;
+  touch_mouse_speed?: number;
 }
 
 /** A newer release found on GitHub. */

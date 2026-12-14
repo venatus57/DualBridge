@@ -10,7 +10,7 @@
   import { DEFAULT_TARGETS, defaultMapping, defaultProfile } from "../lib/defaults";
   import { t, type Key } from "../lib/i18n.svelte";
   import { app, change, editedProfile, flushProfile, saveProfileSoon, toast } from "../lib/store.svelte";
-  import type { ButtonTarget, Profile, StickConfig } from "../lib/types";
+  import type { ButtonTarget, HapticEffect, HapticStyle, Profile, StickConfig } from "../lib/types";
 
   type Tab = "general" | "buttons" | "sticks" | "triggers" | "vibration";
   let tab: Tab = $state("general");
@@ -125,6 +125,65 @@
     })),
   );
   const firstController = $derived(app.controllers[0]);
+
+  // Vibration --------------------------------------------------------------
+  const STYLES: HapticStyle[] = ["off", "auto", "fighting", "shooter", "racing", "light", "custom"];
+  const HAPTIC_INPUTS = [
+    "cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3",
+    "dpad_up", "dpad_down", "dpad_left", "dpad_right", "flick",
+  ];
+  const EFFECTS: HapticEffect[] = ["none", "tap", "punch", "heavy", "double", "charge", "burst", "engine"];
+  /** The flick has no "held": it only plays effects that hit once. */
+  const ONE_SHOT: HapticEffect[] = ["none", "tap", "punch", "heavy", "double"];
+  /** What each effect feels like, drawn as its vibration over time. */
+  const WAVES: Record<HapticEffect, string> = {
+    none: "M0 14 H48",
+    tap: "M0 14 H8 V6 H12 V14 H48",
+    punch: "M0 14 H8 V3 H18 V14 H48",
+    heavy: "M0 14 H8 V1 C14 2 20 12 34 14 H48",
+    double: "M0 14 H6 V5 H10 V14 H16 V5 H20 V14 H48",
+    charge: "M0 14 H4 L28 8 H30 V1 C34 3 38 11 44 14 H48",
+    burst: "M0 14 H4 V5 H7 V14 H13 V5 H16 V14 H22 V5 H25 V14 H31 V5 H34 V14 H48",
+    engine: "M0 14 C8 14 10 7 17 7 S27 10 33 9 S43 4 48 4",
+  };
+
+  const knownGame = $derived(app.overview?.known_game ?? null);
+  const PRESET_STYLES: HapticStyle[] = ["fighting", "shooter", "racing", "light"];
+  /** The style playing now: "auto" follows the recognized game, as the engine does. */
+  const liveStyle = $derived.by((): HapticStyle => {
+    const style = profile.haptics.style;
+    if (style !== "auto") return style;
+    return knownGame && PRESET_STYLES.includes(knownGame.style) ? knownGame.style : "off";
+  });
+
+  function presetEffects(style: HapticStyle): Record<string, HapticEffect> {
+    return Object.fromEntries(app.haptics.presets.find((p) => p.style === style)?.effects ?? []);
+  }
+  const effects = $derived(liveStyle === "custom" ? profile.haptics.custom : presetEffects(liveStyle));
+
+  function setStyle(style: HapticStyle) {
+    // A first custom style starts from what was playing, as a tweak of it.
+    if (style === "custom" && Object.keys(profile.haptics.custom).length === 0) {
+      profile.haptics.custom = presetEffects(liveStyle);
+    }
+    profile.haptics.style = style;
+    save();
+  }
+
+  function setEffect(input: string, effect: HapticEffect) {
+    const next: Record<string, HapticEffect> = { ...effects };
+    if (effect === "none") delete next[input];
+    else next[input] = effect;
+    profile.haptics.custom = next;
+    profile.haptics.style = "custom";
+    save();
+  }
+
+  function inputLabel(input: string): string {
+    if (input === "flick") return t("haptics.flick");
+    if (input === "l2" || input === "r2") return t(`profiles.${input}`);
+    return t(`button.${input}` as Key);
+  }
 </script>
 
 {#snippet stickEditor(title: string, s: StickConfig, which: "left" | "right")}
@@ -282,9 +341,82 @@
         </div>
       {:else if tab === "vibration"}
         <div class="card stack">
+          <h2>{t("profiles.rumble.title")}</h2>
           <Toggle label={t("profiles.rumble")} bind:checked={profile.rumble} onchange={save} />
-          <Slider label={t("profiles.rumbleStrength")} bind:value={profile.rumble_strength} min={0} max={1} step={0.05} format={pct} onchange={save} />
+          {#if profile.rumble}
+            <Slider label={t("profiles.rumbleStrength")} bind:value={profile.rumble_strength} min={0} max={1} step={0.05} format={pct} onchange={save} />
+            <Toggle label={t("profiles.boost")} hint={t("profiles.boost.hint")} bind:checked={profile.haptics.boost_game} onchange={save} />
+          {/if}
         </div>
+
+        <div class="card stack">
+          <h2>{t("haptics.title")}</h2>
+          <p class="hint lead">{t("haptics.hint")}</p>
+          <div class="styles" role="radiogroup" aria-label={t("haptics.style")}>
+            {#each STYLES as st (st)}
+              <button
+                class="style"
+                class:on={profile.haptics.style === st}
+                role="radio"
+                aria-checked={profile.haptics.style === st}
+                onclick={() => setStyle(st)}
+              >
+                <span class="style-name">{t(`haptics.style.${st}` as Key)}</span>
+                <span class="style-hint">{t(`haptics.style.${st}.hint` as Key)}</span>
+              </button>
+            {/each}
+          </div>
+          {#if profile.haptics.style === "auto"}
+            <div class="auto" class:found={liveStyle !== "off"}>
+              <Icon name="game" size={16} />
+              <div class="auto-text">
+                <span>
+                  {liveStyle !== "off" && knownGame
+                    ? t("haptics.auto.game", { game: knownGame.name, style: t(`haptics.style.${liveStyle}` as Key) })
+                    : t("haptics.auto.none")}
+                </span>
+                {#if app.haptics.games.length}
+                  <span class="hint">{t("haptics.auto.games", { games: app.haptics.games.join(", ") })}</span>
+                {/if}
+              </div>
+            </div>
+          {/if}
+          {#if profile.haptics.style !== "off"}
+            <Slider label={t("haptics.strength")} bind:value={profile.haptics.strength} min={0} max={1} step={0.05} format={pct} onchange={save} />
+          {/if}
+        </div>
+
+        {#if profile.haptics.style !== "off"}
+          <div class="card stack">
+            <h2>{t("haptics.effects")}</h2>
+            <p class="hint lead">{t("haptics.effects.hint")}</p>
+            {#if liveStyle === "off"}
+              <p class="muted small">{t("haptics.effects.empty")}</p>
+            {:else}
+              <div class="buttons">
+                {#each HAPTIC_INPUTS as input (input)}
+                  {@const effect = effects[input] ?? "none"}
+                  <div class="button-row" class:pressed={firstController?.input.buttons.includes(input)}>
+                    <span class="input">{inputLabel(input)}</span>
+                    <svg class="wave" class:silent={effect === "none"} viewBox="0 0 48 16" aria-hidden="true">
+                      <path d={WAVES[effect]} />
+                    </svg>
+                    <select
+                      class:changed={effect !== "none"}
+                      value={effect}
+                      aria-label={inputLabel(input)}
+                      onchange={(e) => setEffect(input, e.currentTarget.value as HapticEffect)}
+                    >
+                      {#each input === "flick" ? ONE_SHOT : EFFECTS as ef (ef)}
+                        <option value={ef}>{t(`haptics.effect.${ef}` as Key)}</option>
+                      {/each}
+                    </select>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
       {/if}
     </div>
   </div>
@@ -456,6 +588,95 @@
   select.changed {
     color: var(--volt);
     border-bottom-color: var(--volt);
+  }
+
+  .lead {
+    margin-top: -6px;
+  }
+  /* Vibration styles: slanted plates, the chosen one lit in volt. */
+  .styles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+    gap: 8px 10px;
+  }
+  .style {
+    --b-bg: var(--ink-2);
+    --b-bg-hover: var(--ink-3);
+    --b-line: var(--line);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 3px;
+    padding: 10px 14px 11px;
+    text-align: left;
+  }
+  .style.on {
+    --b-bg: var(--volt);
+    --b-bg-hover: var(--volt);
+    --b-line: var(--volt);
+    color: var(--volt-ink);
+  }
+  .style.on::before {
+    box-shadow: 0 0 22px -8px var(--volt);
+  }
+  .style-name {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 850;
+    font-stretch: 68%;
+    font-size: 17px;
+    line-height: 1.05;
+    text-transform: uppercase;
+  }
+  .style-hint {
+    font-size: 11.5px;
+    line-height: 1.3;
+    font-weight: 500;
+    text-transform: none;
+    color: var(--text-3);
+  }
+  .style.on .style-hint {
+    color: color-mix(in srgb, var(--volt-ink) 70%, transparent);
+  }
+  /* What "automatic" recognized. */
+  .auto {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 11px 14px;
+    border-left: 3px solid var(--ink-4);
+    background: var(--ink-1);
+    color: var(--text-2);
+  }
+  .auto-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .auto.found {
+    border-left-color: var(--ok);
+    color: var(--text);
+  }
+  .auto.found > :global(svg) {
+    color: var(--ok);
+  }
+  .button-row .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .wave {
+    flex: none;
+    width: 48px;
+    height: 16px;
+    fill: none;
+    stroke: var(--volt);
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  .wave.silent {
+    stroke: var(--ink-4);
   }
 
   .stick-grid {
