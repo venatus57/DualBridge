@@ -123,14 +123,38 @@ export interface HapticPreset {
 /** What the vibration settings offer (`commands::HapticsCatalog`). */
 export interface HapticsCatalog {
   presets: HapticPreset[];
-  /** Games the "auto" style recognizes. */
-  games: string[];
 }
 
-/** A game DualBridge recognizes (`haptics::KnownGame`). */
-export interface KnownGame {
+/** Where a game's genre comes from (`games::Source`). */
+export type GameSource = "known" | "steam" | "name" | "unknown";
+
+/** A game, as DualBridge knows it (`games::GameView`). */
+export interface GameView {
+  key: string;
   name: string;
-  style: HapticStyle;
+  /** The executable's file name. */
+  exe: string;
+  /** The style its genre calls for; null when the genre is unknown. */
+  detected: HapticStyle | null;
+  source: GameSource;
+  /** The style the player chose for it, over the detected one. */
+  chosen: HapticStyle | null;
+  /** How well the player's way of playing it is known, 0 to 100. */
+  learned: number;
+  /** The effects the "auto" style plays for it, by input name. */
+  effects: Record<string, HapticEffect>;
+  /** Inputs whose effect was fitted to how the player uses them. */
+  adapted: string[];
+  /** It is the game being played. */
+  current: boolean;
+  /** Played with a controller, so remembered. */
+  saved: boolean;
+}
+
+/** The game being played, and every game played (`commands::GamesView`). */
+export interface GamesView {
+  current: GameView | null;
+  games: GameView[];
 }
 
 export interface Profile {
@@ -349,8 +373,8 @@ export interface Overview {
   version: string;
   demo: boolean;
   active_game_profile: string | null;
-  /** The game being played, when DualBridge recognizes it. */
-  known_game: KnownGame | null;
+  /** The game being played (the "auto" vibrations follow it). */
+  game: GameView | null;
   /** Other controller programs running (DS4Windows...). */
   conflicts: string[];
 }

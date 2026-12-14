@@ -9,8 +9,8 @@
   import TriggerEffectEditor from "../lib/components/TriggerEffectEditor.svelte";
   import { DEFAULT_TARGETS, defaultMapping, defaultProfile } from "../lib/defaults";
   import { t, type Key } from "../lib/i18n.svelte";
-  import { app, change, editedProfile, flushProfile, saveProfileSoon, toast } from "../lib/store.svelte";
-  import type { ButtonTarget, HapticEffect, HapticStyle, Profile, StickConfig } from "../lib/types";
+  import { app, change, editedProfile, flushProfile, forgetGame, loadGames, relearnGame, saveProfileSoon, setGameStyle, toast } from "../lib/store.svelte";
+  import type { ButtonTarget, GameView, HapticEffect, HapticStyle, Profile, StickConfig } from "../lib/types";
 
   type Tab = "general" | "buttons" | "sticks" | "triggers" | "vibration";
   let tab: Tab = $state("general");
@@ -147,27 +147,65 @@
     engine: "M0 14 C8 14 10 7 17 7 S27 10 33 9 S43 4 48 4",
   };
 
-  const knownGame = $derived(app.overview?.known_game ?? null);
-  const PRESET_STYLES: HapticStyle[] = ["fighting", "shooter", "racing", "light"];
-  /** The style playing now: "auto" follows the recognized game, as the engine does. */
-  const liveStyle = $derived.by((): HapticStyle => {
-    const style = profile.haptics.style;
-    if (style !== "auto") return style;
-    return knownGame && PRESET_STYLES.includes(knownGame.style) ? knownGame.style : "off";
-  });
+  /** The game being played: the "auto" style plays its effects. */
+  const game = $derived(app.overview?.game ?? null);
+  /** Styles a game can follow, besides its genre's. */
+  const GAME_STYLES: HapticStyle[] = ["fighting", "shooter", "racing", "light", "off"];
 
   function presetEffects(style: HapticStyle): Record<string, HapticEffect> {
     return Object.fromEntries(app.haptics.presets.find((p) => p.style === style)?.effects ?? []);
   }
-  const effects = $derived(liveStyle === "custom" ? profile.haptics.custom : presetEffects(liveStyle));
+  /** The effects playing now, as the engine plays them. */
+  const effects = $derived.by((): Record<string, HapticEffect> => {
+    const style = profile.haptics.style;
+    if (style === "auto") return game?.effects ?? {};
+    return style === "custom" ? profile.haptics.custom : presetEffects(style);
+  });
+  const silent = $derived(Object.keys(effects).length === 0);
+  const auto = $derived(profile.haptics.style === "auto");
 
   function setStyle(style: HapticStyle) {
     // A first custom style starts from what was playing, as a tweak of it.
     if (style === "custom" && Object.keys(profile.haptics.custom).length === 0) {
-      profile.haptics.custom = presetEffects(liveStyle);
+      profile.haptics.custom = { ...effects };
     }
     profile.haptics.style = style;
     save();
+  }
+
+  // The vibration settings show the games played.
+  $effect(() => {
+    if (tab === "vibration") loadGames();
+  });
+
+  /** Where a game's vibrations come from, in a few words. */
+  function gameOrigin(g: GameView): string {
+    if (g.chosen) return t("haptics.auto.chosen");
+    return t(`haptics.auto.source.${g.source}` as Key);
+  }
+  /** The style a game follows, by name (an unknown genre plays Light). */
+  function gameStyleName(g: GameView): string {
+    return t(`haptics.style.${g.chosen ?? g.detected ?? "light"}` as Key);
+  }
+  function onGameStyle(g: GameView, value: string) {
+    setGameStyle(g.key, value ? (value as HapticStyle) : null);
+  }
+  async function relearn(g: GameView) {
+    if (await relearnGame(g.key)) toast(t("haptics.auto.relearned", { game: g.name }));
+  }
+
+  // Forgetting a game takes two clicks, like deleting a profile.
+  let forgetArmed: string | null = $state(null);
+  let forgetTimer: ReturnType<typeof setTimeout> | undefined;
+  async function forget(g: GameView) {
+    clearTimeout(forgetTimer);
+    if (forgetArmed !== g.key) {
+      forgetArmed = g.key;
+      forgetTimer = setTimeout(() => (forgetArmed = null), 3500);
+      return;
+    }
+    forgetArmed = null;
+    if (await forgetGame(g.key)) toast(t("games.forgotten", { game: g.name }));
   }
 
   function setEffect(input: string, effect: HapticEffect) {
@@ -185,6 +223,19 @@
     return t(`button.${input}` as Key);
   }
 </script>
+
+{#snippet styleSelect(g: GameView)}
+  <select value={g.chosen ?? ""} aria-label={t("haptics.auto.genre")} onchange={(e) => onGameStyle(g, e.currentTarget.value)}>
+    <option value="">
+      {g.detected
+        ? t("haptics.auto.detected", { style: t(`haptics.style.${g.detected}` as Key) })
+        : t("haptics.auto.detectedUnknown")}
+    </option>
+    {#each GAME_STYLES as st (st)}
+      <option value={st}>{t(`haptics.style.${st}` as Key)}</option>
+    {/each}
+  </select>
+{/snippet}
 
 {#snippet stickEditor(title: string, s: StickConfig, which: "left" | "right")}
   <div class="card stack">
@@ -366,20 +417,48 @@
               </button>
             {/each}
           </div>
-          {#if profile.haptics.style === "auto"}
-            <div class="auto" class:found={liveStyle !== "off"}>
-              <Icon name="game" size={16} />
-              <div class="auto-text">
-                <span>
-                  {liveStyle !== "off" && knownGame
-                    ? t("haptics.auto.game", { game: knownGame.name, style: t(`haptics.style.${liveStyle}` as Key) })
-                    : t("haptics.auto.none")}
-                </span>
-                {#if app.haptics.games.length}
-                  <span class="hint">{t("haptics.auto.games", { games: app.haptics.games.join(", ") })}</span>
+          {#if auto}
+            {#if game}
+              <div class="game" class:quiet={game.chosen === "off"}>
+                <div class="game-head">
+                  <Icon name="gamepad" size={20} />
+                  <div class="game-title">
+                    <span class="game-name">{game.name}</span>
+                    <span class="hint">{gameOrigin(game)} · {gameStyleName(game)}</span>
+                  </div>
+                  <div class="spacer"></div>
+                  <div class="game-style">
+                    <span class="tag">{t("haptics.auto.genre")}</span>
+                    {@render styleSelect(game)}
+                  </div>
+                </div>
+                {#if game.chosen === "off"}
+                  <p class="hint">{t("haptics.auto.off")}</p>
+                {:else}
+                  <div class="learn">
+                    <div class="learn-bar" class:done={game.learned >= 100} role="progressbar" aria-label={t("haptics.auto.progress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={game.learned}>
+                      <div style:width="{game.learned}%"></div>
+                    </div>
+                    <span class="learn-text small" class:done={game.learned >= 100}>
+                      {game.learned >= 100 ? t("haptics.auto.learned") : t("haptics.auto.learning", { p: game.learned })}
+                    </span>
+                    {#if game.learned > 0}
+                      <button class="ghost relearn" onclick={() => relearn(game)}><Icon name="refresh" size={14} />{t("haptics.auto.relearn")}</button>
+                    {/if}
+                  </div>
+                  <p class="hint">
+                    {game.adapted.length
+                      ? t("haptics.auto.adapted", { inputs: game.adapted.map(inputLabel).join(", ") })
+                      : t("haptics.auto.learnHint")}
+                  </p>
                 {/if}
               </div>
-            </div>
+            {:else}
+              <div class="game empty">
+                <Icon name="gamepad" size={20} />
+                <span class="hint">{t("haptics.auto.none")}</span>
+              </div>
+            {/if}
           {/if}
           {#if profile.haptics.style !== "off"}
             <Slider label={t("haptics.strength")} bind:value={profile.haptics.strength} min={0} max={1} step={0.05} format={pct} onchange={save} />
@@ -389,15 +468,20 @@
         {#if profile.haptics.style !== "off"}
           <div class="card stack">
             <h2>{t("haptics.effects")}</h2>
-            <p class="hint lead">{t("haptics.effects.hint")}</p>
-            {#if liveStyle === "off"}
+            <p class="hint lead">{t(auto ? "haptics.effects.hintAuto" : "haptics.effects.hint")}</p>
+            {#if silent}
               <p class="muted small">{t("haptics.effects.empty")}</p>
             {:else}
               <div class="buttons">
                 {#each HAPTIC_INPUTS as input (input)}
                   {@const effect = effects[input] ?? "none"}
                   <div class="button-row" class:pressed={firstController?.input.buttons.includes(input)}>
-                    <span class="input">{inputLabel(input)}</span>
+                    <span class="input">
+                      {inputLabel(input)}
+                      {#if auto && game?.adapted.includes(input)}
+                        <span class="badge adapted" title={t("haptics.adapted.hint")}>{t("haptics.adapted")}</span>
+                      {/if}
+                    </span>
                     <svg class="wave" class:silent={effect === "none"} viewBox="0 0 48 16" aria-hidden="true">
                       <path d={WAVES[effect]} />
                     </svg>
@@ -411,6 +495,39 @@
                         <option value={ef}>{t(`haptics.effect.${ef}` as Key)}</option>
                       {/each}
                     </select>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        {#if auto}
+          <div class="card stack">
+            <h2>{t("games.title")}</h2>
+            <p class="hint lead">{t("games.hint")}</p>
+            {#if app.games.length === 0}
+              <p class="muted small">{t("games.empty")}</p>
+            {:else}
+              <div class="games">
+                {#each app.games as g (g.key)}
+                  {@const armed = forgetArmed === g.key}
+                  <div class="game-row" class:now={g.current}>
+                    <div class="game-title">
+                      <span class="game-name">
+                        {g.name}
+                        {#if g.current}<span class="badge ok">{t("games.now")}</span>{/if}
+                      </span>
+                      <span class="hint">
+                        <span class="mono">{g.exe}</span> ·
+                        {g.chosen === "off" ? t("haptics.style.off") : t("games.learned", { p: g.learned })}
+                      </span>
+                    </div>
+                    {@render styleSelect(g)}
+                    <button class="ghost danger forget" class:armed aria-label={t("games.forget")} title={t("games.forget")} onclick={() => forget(g)}>
+                      <Icon name="trash" size={14} />
+                      {#if armed}{t("games.forgetSure")}{/if}
+                    </button>
                   </div>
                 {/each}
               </div>
@@ -639,31 +756,180 @@
   .style.on .style-hint {
     color: color-mix(in srgb, var(--volt-ink) 70%, transparent);
   }
-  /* What "automatic" recognized. */
-  .auto {
+  /* The game "automatic" follows: its genre and what was learned of it. */
+  .game {
     display: flex;
-    align-items: flex-start;
+    flex-direction: column;
     gap: 11px;
-    padding: 11px 14px;
-    border-left: 3px solid var(--ink-4);
+    padding: 14px 16px 15px;
+    border-left: 3px solid var(--volt);
+    background:
+      linear-gradient(90deg, var(--volt-soft), transparent 260px),
+      var(--ink-2);
+  }
+  .game.quiet {
+    border-left-color: var(--ink-4);
+    background: var(--ink-2);
+  }
+  .game.empty {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    border-left-color: var(--ink-4);
     background: var(--ink-1);
+    color: var(--text-3);
+  }
+  .game-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 13px;
+  }
+  .game-head > :global(svg) {
+    flex: none;
+    color: var(--volt);
+  }
+  .game.quiet .game-head > :global(svg) {
+    color: var(--text-3);
+  }
+  .game-title {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .game-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    font-family: var(--font-display);
+    font-style: italic;
+    font-weight: 850;
+    font-stretch: 68%;
+    font-size: 21px;
+    line-height: 1.05;
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+  }
+  .game-style {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .game-style select {
+    min-width: 220px;
+  }
+  .learn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+  }
+  /* Learning fills up like a super meter. */
+  .learn-bar {
+    flex: 1 1 160px;
+    max-width: 360px;
+    height: 10px;
+    margin: 0 4px;
+    transform: skewX(var(--skew));
+    background:
+      repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 10%),
+      var(--ink-4);
+  }
+  .learn-bar > div {
+    height: 100%;
+    background: var(--volt);
+    box-shadow: 0 0 12px -2px var(--volt);
+    transition: width 0.6s var(--ease-out);
+  }
+  .learn-bar.done > div {
+    background: var(--ok);
+    box-shadow: 0 0 12px -2px var(--ok);
+  }
+  .learn-text {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     color: var(--text-2);
   }
-  .auto-text {
+  .learn-text.done {
+    color: var(--ok);
+  }
+  .relearn {
+    margin-left: auto;
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+
+  /* Games played: one plate each, the one being played ticked in green. */
+  .games {
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
-  .auto.found {
-    border-left-color: var(--ok);
-    color: var(--text);
+  .game-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 8px 6px 8px 18px;
+    transition: background 0.12s;
   }
-  .auto.found > :global(svg) {
-    color: var(--ok);
+  .game-row::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 10px;
+    bottom: 10px;
+    width: 4px;
+    transform: skewX(var(--skew));
+    background: var(--ink-4);
   }
+  .game-row:hover {
+    background: var(--ink-2);
+  }
+  .game-row.now::before {
+    background: var(--ok);
+    box-shadow: 0 0 10px var(--ok);
+  }
+  .game-row .game-name {
+    font-size: 17px;
+  }
+  .game-row .mono {
+    font-size: 11.5px;
+  }
+  .game-row select {
+    width: 220px;
+  }
+  .forget {
+    color: var(--text-3);
+    padding: 7px 10px;
+  }
+  .forget:hover {
+    color: var(--hot);
+  }
+  .forget.armed,
+  .forget.armed:hover {
+    --b-bg: var(--hot);
+    --b-bg-hover: var(--hot);
+    padding: 7px 14px;
+    color: #fff;
+  }
+
   .button-row .input {
     flex: 1;
     min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+  }
+  /* An effect fitted to how this game is played. */
+  .badge.adapted {
+    color: var(--volt);
+  }
+  .badge.adapted::before {
+    background: var(--volt-soft);
   }
   .wave {
     flex: none;
@@ -725,6 +991,14 @@
     /* Room for the name. */
     .idx {
       display: none;
+    }
+    .game-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .game-row select {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      width: 100%;
     }
   }
   @media (max-width: 760px) {

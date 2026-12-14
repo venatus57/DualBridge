@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { defaultSettings } from "./defaults";
 import { locale, setLanguage, t } from "./i18n.svelte";
-import type { ControllerView, HapticsCatalog, LightingConfig, Notice, Overview, PhonesView, Profile, Settings, UpdateInfo } from "./types";
+import type { ControllerView, GamesView, GameView, HapticsCatalog, HapticStyle, LightingConfig, Notice, Overview, PhonesView, Profile, Settings, UpdateInfo } from "./types";
 
 export type Page = "controllers" | "party" | "lighting" | "profiles" | "settings";
 
@@ -27,8 +27,10 @@ export const app = $state({
   updateProgress: null as number | null,
   /** The installer could not be started: offer the download page instead. */
   updateFailed: false,
-  /** Ready-made vibration styles and the games recognized. */
-  haptics: { presets: [], games: [] } as HapticsCatalog,
+  /** Ready-made vibration styles. */
+  haptics: { presets: [] } as HapticsCatalog,
+  /** Every game played, the one being played first (loaded with the vibration settings). */
+  games: [] as GameView[],
 });
 
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -201,12 +203,51 @@ export async function init() {
   await api.onNotice(showNotice);
   app.phones = await api.phonesView();
   await api.onPhones((v) => (app.phones = v));
-  await api.onGame((g) => {
-    if (app.overview) app.overview.known_game = g;
-  });
+  await api.onGame(useGame);
   app.haptics = await api.hapticsCatalog();
   app.ready = true;
 }
+
+let gamesLoaded = false;
+
+/** The game being played changed, or what DualBridge knows of it. */
+function useGame(g: GameView | null) {
+  if (app.overview) app.overview.game = g;
+  if (!gamesLoaded) return;
+  // The list starts with the game being played.
+  if (g && app.games[0]?.key === g.key) app.games[0] = g;
+  else loadGames();
+}
+
+function useGames(v: GamesView) {
+  if (app.overview) app.overview.game = v.current;
+  app.games = v.games;
+}
+
+export async function loadGames() {
+  try {
+    useGames(await api.listGames());
+    gamesLoaded = true;
+  } catch {
+    // Kept as it was.
+  }
+}
+
+/** Runs a call that changes a game; whether it worked (else the error shows). */
+async function gameChange(call: Promise<GamesView>): Promise<boolean> {
+  try {
+    useGames(await call);
+    return true;
+  } catch (e) {
+    toast(t("common.error", { msg: String(e) }), true);
+    return false;
+  }
+}
+
+/** The style a game follows: a ready-made one, "off", or null for its genre's. */
+export const setGameStyle = (key: string, style: HapticStyle | null) => gameChange(api.setGameStyle(key, style));
+export const relearnGame = (key: string) => gameChange(api.relearnGame(key));
+export const forgetGame = (key: string) => gameChange(api.forgetGame(key));
 
 export function editedProfile(): Profile {
   return app.settings.profiles.find((p) => p.name === app.editing) ?? app.settings.profiles[0];
