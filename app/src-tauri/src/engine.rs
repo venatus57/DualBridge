@@ -39,6 +39,7 @@ use dualbridge_virtual::{hidhide, BackendStatus, VirtualBackend, VirtualPad};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::history::{self, HistoryView, InputHistory};
 use crate::party;
 use crate::settings::Settings;
 
@@ -248,6 +249,9 @@ struct PadSink {
     ps: PsTap,
     events: Arc<InputEvents>,
     mute_down: bool,
+    history: Arc<InputHistory>,
+    /// Last input recorded in the history (buttons and direction).
+    last_input: u64,
 }
 
 impl InputSink for PadSink {
@@ -259,6 +263,13 @@ impl InputSink for PadSink {
                 self.version = v;
             }
         }
+        let now = Instant::now();
+        // Fighting-game input history: only changes, into a ring of atomics.
+        let input = history::pack_input(state);
+        if input != self.last_input {
+            self.last_input = input;
+            self.history.push(input, now);
+        }
         let mute = state.buttons.contains(Buttons::MUTE);
         if mute && !self.mute_down {
             self.events.mute_presses.fetch_add(1, Ordering::Relaxed);
@@ -266,9 +277,7 @@ impl InputSink for PadSink {
         self.mute_down = mute;
         if let Some(pad) = self.pad.as_mut() {
             let mut state = *state;
-            let ps = self
-                .ps
-                .filter(state.buttons.contains(Buttons::PS), Instant::now());
+            let ps = self.ps.filter(state.buttons.contains(Buttons::PS), now);
             state.buttons.set(Buttons::PS, ps);
             let x = self.mapper.map(&state);
             if self.last != Some(x) {
@@ -299,6 +308,8 @@ struct PadLinks {
     battery_alerts: u8,
     /// Charging state at the last tick (known once a full report came).
     last_charging: Option<Charging>,
+    /// Inputs recorded by the input thread.
+    history: Arc<InputHistory>,
     /// Last time the controller was touched (for automatic switch-off).
     last_active: Instant,
 }
@@ -418,6 +429,8 @@ pub struct ControllerView {
     pub mic_muted: bool,
     /// The controller has its own lighting instead of its profile's.
     pub custom_lighting: bool,
+    /// Inputs recorded so far: the history has something new when it grows.
+    pub inputs: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1142,6 +1155,7 @@ impl Engine {
                     virtual_error: links.and_then(|l| l.virtual_error.clone()),
                     mic_muted: links.is_some_and(|l| l.mic_muted),
                     custom_lighting: settings.controller_lighting.contains_key(&id),
+                    inputs: links.map_or(0, |l| l.history.written()),
                     identity: id,
                 }
             })
@@ -1259,6 +1273,16 @@ impl Engine {
             .count()
     }
 
+    /// A controller's last inputs, for the fighting-game input display.
+    pub fn input_history(&self, identity: &str) -> Option<HistoryView> {
+        let pads = self.shared.pads.lock().unwrap();
+        let h = &pads.get(identity)?.history;
+        Some(HistoryView {
+            now: h.now_ms(Instant::now()),
+            entries: h.entries(),
+        })
+    }
+
     pub fn reset_latency(&self, slot: u8) {
         if let Some(c) = self.controller(slot) {
             c.latency.reset_max();
@@ -1355,6 +1379,7 @@ impl EngineShared {
         let rumble = Arc::new(RumbleLink::default());
         rumble.set_profile(&profile);
         let events = Arc::new(InputEvents::default());
+        let history = Arc::new(InputHistory::default());
 
         let (pad, virtual_error) = match profile.virtual_kind {
             VirtualKind::None => (None, None),
@@ -1386,6 +1411,7 @@ impl EngineShared {
                 signal_rumble: 0,
                 battery_alerts: 0,
                 last_charging: None,
+                history: history.clone(),
                 last_active: Instant::now(),
             },
         );
@@ -1398,6 +1424,8 @@ impl EngineShared {
             ps: PsTap::default(),
             events,
             mute_down: false,
+            history,
+            last_input: u64::MAX,
         };
         (Box::new(sink), output)
     }
@@ -1955,6 +1983,34 @@ mod tests {
         let (events, notices) = e.poll_with_notices();
         assert_eq!(events.len(), 1);
         assert!(notices.is_empty());
+        e.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn input_history_follows_the_controller() {
+        let (e, hid, _virt, dir) = engine();
+        let pad = hid.add(Model::DualSense, Transport::Usb, "a");
+        e.poll_once();
+        let mut r = dualsense_report(false);
+        r[1..5].fill(128); // sticks centered
+        pad.push_report(&r);
+        r[1 + 7] = 0x20 | 0x08; // cross
+        pad.push_report(&r);
+        pad.push_report(&r); // same again: not a new input
+        r[1 + 7] = 0x08;
+        r[1] = 255; // stick right
+        pad.push_report(&r);
+        wait_until(|| e.controllers()[0].inputs == 3);
+        let h = e.input_history("a").unwrap();
+        let summary: Vec<(u8, Vec<&str>)> = h
+            .entries
+            .iter()
+            .map(|x| (x.dir, x.buttons.clone()))
+            .collect();
+        assert_eq!(summary, [(5, vec![]), (5, vec!["cross"]), (6, vec![])]);
+        assert!(h.now >= h.entries[2].t);
+        assert!(e.input_history("nobody").is_none());
         e.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -59,6 +59,16 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 - [ ] "Sharp directions" on the left stick: in Brawlhalla, side attacks while running never come out as down attacks; diagonals only at real diagonals; nothing below the push threshold
 - [ ] Rapid trigger (on by default with sharp directions): a small push already moves; easing off releases; re-tapping side without going back to center dashes in Brawlhalla; no inputs from a resting stick
 
+## Input history
+
+- [ ] The history button on a card shows the last inputs, newest on top:
+      direction arrows for the stick and the D-pad, and the buttons with
+      their own names (✕ ○ □ △ on PlayStation, B A Y X on the Pro Controller).
+- [ ] A button tapped once lasts a few frames; holding it counts up live.
+- [ ] Brawlhalla: a quick "down + light attack" shows the down arrow and the
+      button on the same row or two consecutive rows, as pressed.
+- [ ] The latency shown on the card does not change with the history open.
+
 ## Lighting
 
 - [ ] The lightbar follows each effect (solid, breathing, rainbow, cycle,

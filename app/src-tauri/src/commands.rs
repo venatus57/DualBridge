@@ -336,6 +336,12 @@ pub fn reset_latency(engine: EngineState, slot: u8) {
     engine.reset_latency(slot)
 }
 
+/// A controller's last inputs with their times, for the input display.
+#[tauri::command(async)]
+pub fn input_history(engine: EngineState, identity: String) -> Option<crate::history::HistoryView> {
+    engine.input_history(&identity)
+}
+
 /// Renders a lighting configuration over time, for the live preview.
 /// Returns one `#RRGGBB` color per frame.
 #[tauri::command(async)]

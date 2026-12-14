@@ -111,7 +111,7 @@ The shared code (lighting, battery, profiles) already builds for macOS; nothing 
 ### M9 — Playing together
 - [x] Party mode: 2 to 4 teams, each controller lit in its team's color, random team draw revealed on the controllers, scoreboard with a celebration on the winners' controllers
 - [x] Notifications on the controller (low battery, a teammate's controller disconnecting, fully charged)
-- [ ] Fighting-game input history (inputs with how many frames each lasted)
+- [x] Fighting-game input history (inputs with how many frames each lasted), recorded on the input thread into a lock-free ring
 - [ ] Bluetooth pairing manager (pair and forget controllers from the app, Windows)
 - [ ] A phone as an extra controller over Wi-Fi (a page on the phone drives a virtual Xbox controller)
 

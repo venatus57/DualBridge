@@ -9,6 +9,7 @@ import { defaultSettings, SLOT_COLORS, TEAM_COLORS } from "./defaults";
 import type {
   ControllerView,
   LightingConfig,
+  HistoryView,
   Notice,
   Overview,
   Party,
@@ -52,6 +53,8 @@ export interface Api {
   installUpdate(update: UpdateInfo): Promise<void>;
   onUpdateProgress(cb: (percent: number) => void): Promise<() => void>;
   resetLatency(slot: number): Promise<void>;
+  /** A controller's last inputs, for the fighting-game input display. */
+  inputHistory(identity: string): Promise<HistoryView | null>;
   previewLighting(lighting: LightingConfig, slot: number, batteryPercent: number, durationMs: number, fps: number): Promise<string[]>;
   installDriver(driver: "vigembus" | "hidhide"): Promise<void>;
   getAutostart(): Promise<boolean>;
@@ -91,6 +94,7 @@ const tauriApi: Api = {
   installUpdate: (update) => invoke("install_update", { update }),
   onUpdateProgress: (cb) => listen<number>("update-progress", (e) => cb(e.payload)),
   resetLatency: (slot) => invoke("reset_latency", { slot }),
+  inputHistory: (identity) => invoke("input_history", { identity }),
   previewLighting: (lighting, slot, batteryPercent, durationMs, fps) =>
     invoke("preview_lighting", { lighting, slot, batteryPercent, durationMs, fps }),
   installDriver: (driver) => invoke("install_driver", { driver }),
@@ -171,6 +175,27 @@ function createDemoApi(): Api {
   // Add "?empty" to the URL to start with no controller.
   const order = location.search.includes("empty") ? [] : [0, 1, 2];
 
+  // Input history, recorded from the simulated inputs like the backend does.
+  const histories = new Map<string, HistoryView["entries"]>();
+  const counts = new Map<string, number>();
+  function record(identity: string, t: number, buttons: string[], lx: number, ly: number) {
+    const push = (v: number, lo: boolean) => (lo ? v <= 64 : v >= 192);
+    const dpad = (d: string) => buttons.includes(`dpad_${d}`);
+    const right = push(lx, false) || (lx > 64 && lx < 192 && dpad("right"));
+    const left = push(lx, true) || (lx > 64 && lx < 192 && dpad("left"));
+    const up = push(ly, true) || (ly > 64 && ly < 192 && dpad("up"));
+    const down = push(ly, false) || (ly > 64 && ly < 192 && dpad("down"));
+    const dir = 1 + (left && !right ? 0 : right && !left ? 2 : 1) + 3 * (up && !down ? 2 : down && !up ? 0 : 1);
+    const held = buttons.filter((b) => !b.startsWith("dpad_"));
+    const list = histories.get(identity) ?? [];
+    const last = list[list.length - 1];
+    if (last && last.dir === dir && last.buttons.join() === held.join()) return;
+    list.push({ t: Math.round(t), dir, buttons: held });
+    if (list.length > 64) list.shift();
+    histories.set(identity, list);
+    counts.set(identity, (counts.get(identity) ?? 0) + 1);
+  }
+
   const controllers = (): ControllerView[] => {
     const t = performance.now() - start;
     const s = t / 1000;
@@ -184,6 +209,7 @@ function createDemoApi(): Api {
       const ax = (v: number) => Math.round(128 + Math.max(-1, Math.min(1, v)) * 127);
       const names = ["cross", "circle", "square", "triangle", "l1", "r1", "dpad_up", "dpad_right"];
       const pressed = (s + i * 0.37) % 1.1 < 0.3 ? [names[Math.floor(s / 1.1 + i * 3) % names.length]] : [];
+      record(identity, t, pressed, ax(Math.cos(s * 1.2 + i)), ax(Math.sin(s * 1.2 + i)));
       return {
         slot,
         identity,
@@ -214,6 +240,7 @@ function createDemoApi(): Api {
         virtual_error: null,
         mic_muted: false,
         custom_lighting: identity in settings.controller_lighting,
+        inputs: counts.get(identity) ?? 0,
       } satisfies ControllerView;
     });
   };
@@ -373,6 +400,10 @@ function createDemoApi(): Api {
     },
     async hideControllersNow() {},
     async resetLatency() {},
+    async inputHistory(identity) {
+      const entries = histories.get(identity);
+      return entries ? { now: Math.round(performance.now() - start), entries: entries.map((e) => ({ ...e })) } : null;
+    },
     async previewLighting(lighting, slot, battery, durationMs, fps) {
       const frames = Math.max(1, Math.floor((durationMs * fps) / 1000));
       return Array.from({ length: frames }, (_, i) => demoRender(lighting, (i * 1000) / fps, slot, battery));

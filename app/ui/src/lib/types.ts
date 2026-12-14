@@ -222,6 +222,24 @@ export interface ControllerView {
   virtual_error: string | null;
   mic_muted: boolean;
   custom_lighting: boolean;
+  /** Inputs recorded so far; grows when the history has something new. */
+  inputs: number;
+}
+
+/** One input of the history (`history::HistoryEntry`). */
+export interface HistoryEntry {
+  /** Start, in ms. */
+  t: number;
+  /** Numpad notation: 5 neutral, 6 right, 2 down... */
+  dir: number;
+  buttons: string[];
+}
+
+export interface HistoryView {
+  /** Time now, in the same ms as the entries. */
+  now: number;
+  /** Oldest first. */
+  entries: HistoryEntry[];
 }
 
 export type BackendStatus = "ready" | "driver_missing" | "unsupported";

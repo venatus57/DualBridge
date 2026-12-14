@@ -9,12 +9,15 @@
   import type { ControllerView, PowerOffError } from "../types";
   import ControllerMirror from "./ControllerMirror.svelte";
   import Icon from "./Icon.svelte";
+  import InputHistory from "./InputHistory.svelte";
 
   // A player card: the controller's number, name and battery bar, and a live
   // mirror of everything pressed on it.
   let { c }: { c: ControllerView } = $props();
 
   let renaming = $state(false);
+  /** The stage shows the input history instead of the controller. */
+  let showHistory = $state(false);
   let newName = $state("");
   let el: HTMLElement | undefined = $state();
   let spot = $state(false);
@@ -167,7 +170,21 @@
         {teamName(app.settings.party, team)}
       </button>
     {/if}
-    <ControllerMirror model={c.model} input={c.input} color={pc} light={c.lightbar} {leds} width={330} />
+    {#if showHistory}
+      <InputHistory {c} />
+    {:else}
+      <ControllerMirror model={c.model} input={c.input} color={pc} light={c.lightbar} {leds} width={330} />
+    {/if}
+    <button
+      class="ghost icon view-toggle"
+      class:on={showHistory}
+      aria-pressed={showHistory}
+      title={showHistory ? t("history.hide") : `${t("history.show")} · ${t("history.hint")}`}
+      aria-label={showHistory ? t("history.hide") : t("history.show")}
+      onclick={() => (showHistory = !showHistory)}
+    >
+      <Icon name={showHistory ? "gamepad" : "history"} size={17} />
+    </button>
   </div>
 
   <div class="controls">
@@ -309,6 +326,19 @@
   .rename:focus-visible {
     opacity: 0.75;
   }
+  /* Switches the stage between the controller and the input history. */
+  .view-toggle {
+    position: absolute;
+    top: 10px;
+    right: 22px;
+    z-index: 2;
+    color: var(--text-2);
+  }
+  .view-toggle:hover,
+  .view-toggle.on {
+    color: var(--pc);
+  }
+
   /* Party mode: the player's team, flagged on the stage. */
   .team {
     --b-bg: var(--tc);

@@ -5,6 +5,7 @@ mod demo;
 mod elevate;
 mod engine;
 mod foreground;
+mod history;
 mod party;
 mod settings;
 mod update;
@@ -202,6 +203,7 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::reset_latency,
+            commands::input_history,
             commands::preview_lighting,
             commands::driver_status,
             commands::install_driver,
