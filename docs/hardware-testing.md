@@ -111,9 +111,24 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       quick hits in a row feel stronger.
 - [ ] "Shooter": holding R2 rattles like a burst. "Racing": R2 hums with the
       trigger's travel and surges when pressed quickly.
-- [ ] "Automatic": with Brawlhalla in the foreground, the profile page says
-      it is recognized and the fighting effects play; with no recognized game
-      in front, nothing extra vibrates.
+- [ ] "Automatic": with Brawlhalla in the foreground, Profiles > Vibration
+      shows "Brawlhalla, recognized by DualBridge, Fighting" and the fighting
+      effects play; with no game in front, nothing extra vibrates.
+- [ ] A Steam game DualBridge does not know (a racing or shooter game) gets
+      its genre from its Steam tags ("Genre from its Steam tags"); a game from
+      another store shows its real name, read from the program or its folder
+      (not a file name like "CozyFarm-Win64-Shipping").
+- [ ] Browsers, Discord, Spotify, VS Code, Notion and the like never show up
+      as a game, not even after playing with a controller in them.
+- [ ] Learning: in a fighting game, mash one button and hold another for a
+      while; after a minute of play the "learning" bar moves, and the button
+      mashed punches while the one held charges ("Adapted" next to them).
+      "Relearn" starts over at 0 %.
+- [ ] Profiles > Vibration > Games played lists the games played (the one in
+      front marked "Playing"); changing a game's vibrations there applies at
+      once; "Forget this game" needs two clicks.
+- [ ] Quit DualBridge, start it again: the games played and what was learned
+      are still there (`games.json` next to `settings.json`).
 - [ ] The game's own vibration still comes through and adds to the actions';
       "Make faint vibrations felt" makes a light in-game rumble noticeable.
 - [ ] Felt on a DualShock 4, a DualSense (USB and Bluetooth) and a Pro

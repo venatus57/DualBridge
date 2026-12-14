@@ -22,7 +22,7 @@ DualBridge is an independent, open-source project inspired by DS4Windows. It is 
 - **Battery**: level per controller, battery saver, switch off from the app, automatic switch-off when idle
 - **Alerts on the controller**: it flashes and vibrates at 15 % and 5 % battery, glows green once charged, and the others flash when a player's controller drops
 - **Input history**, fighting-game style: every input with how many frames it lasted, to work on timings and combos
-- **Smart vibrations**: the controller answers your own moves (a tap when you jump, a knock when you hit, a hum while you charge an attack), in a style that adapts to the game you play (fighting, shooter, racing), on top of the game's own vibration
+- **Smart vibrations**: the controller answers your own moves (a tap when you jump, a knock when you hit, a hum while you charge an attack), on top of the game's own vibration. In "Automatic", DualBridge finds the genre of any game you launch (from the program, its Steam tags or its name) and learns how you play each one: a button you mash hits like a combo, one you hold charges up
 - **Mouse mode** (Windows): the touchpad becomes a mouse; one finger moves the pointer, two scroll, press it to click
 - **Press counter**: pick a button and see how many times, and how fast, you press it
 - **Party mode**: teams in 2 to 4 colors shown on the controllers, a random team draw, and a scoreboard (the winners' controllers celebrate)

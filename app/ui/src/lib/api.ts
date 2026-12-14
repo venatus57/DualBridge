@@ -10,8 +10,11 @@ import type {
   BtDevice,
   ControllerView,
   CounterView,
+  GamesView,
+  GameView,
+  HapticEffect,
   HapticsCatalog,
-  KnownGame,
+  HapticStyle,
   LightingConfig,
   HistoryView,
   Notice,
@@ -68,10 +71,17 @@ export interface Api {
   /** Counts the next button pressed on the controller, from zero. */
   counterCapture(identity: string): Promise<void>;
   counterReset(identity: string): Promise<void>;
-  /** The ready-made vibration styles and the games recognized. */
+  /** The ready-made vibration styles. */
   hapticsCatalog(): Promise<HapticsCatalog>;
-  /** The recognized game changed (null: none). */
-  onGame(cb: (game: KnownGame | null) => void): Promise<() => void>;
+  /** The game being played changed, or what DualBridge knows of it (null: none). */
+  onGame(cb: (game: GameView | null) => void): Promise<() => void>;
+  /** The game being played, and every game played. */
+  listGames(): Promise<GamesView>;
+  /** The style a game follows: a ready-made one, "off", or null for its genre's. */
+  setGameStyle(key: string, style: HapticStyle | null): Promise<GamesView>;
+  /** Learns how a game is played from scratch. */
+  relearnGame(key: string): Promise<GamesView>;
+  forgetGame(key: string): Promise<GamesView>;
   previewLighting(lighting: LightingConfig, slot: number, batteryPercent: number, durationMs: number, fps: number): Promise<string[]>;
   installDriver(driver: "vigembus" | "hidhide"): Promise<void>;
   /** Controllers in pairing mode nearby, and paired ones (takes ~6 s). Rejects with a `PairError`. */
@@ -132,7 +142,11 @@ const tauriApi: Api = {
   counterCapture: (identity) => invoke("counter_capture", { identity }),
   counterReset: (identity) => invoke("counter_reset", { identity }),
   hapticsCatalog: () => invoke("haptics_catalog"),
-  onGame: (cb) => listen<KnownGame | null>("game", (e) => cb(e.payload)),
+  onGame: (cb) => listen<GameView | null>("game", (e) => cb(e.payload)),
+  listGames: () => invoke("list_games"),
+  setGameStyle: (key, style) => invoke("set_game_style", { key, style }),
+  relearnGame: (key) => invoke("relearn_game", { key }),
+  forgetGame: (key) => invoke("forget_game", { key }),
   previewLighting: (lighting, slot, batteryPercent, durationMs, fps) =>
     invoke("preview_lighting", { lighting, slot, batteryPercent, durationMs, fps }),
   installDriver: (driver) => invoke("install_driver", { driver }),
@@ -234,7 +248,7 @@ function demoRender(l: LightingConfig, t: number, slot: number, battery: number)
   return toHex(scale(c, l.brightness));
 }
 
-/** As `haptics::HapticStyle::preset` and `KNOWN_GAMES`, for the demo only. */
+/** As `haptics::HapticStyle::preset`, for the demo only. */
 const DEMO_HAPTICS: HapticsCatalog = {
   presets: [
     {
@@ -254,8 +268,76 @@ const DEMO_HAPTICS: HapticsCatalog = {
       effects: ["cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2"].map((b) => [b, "tap"]),
     },
   ],
-  games: ["Brawlhalla", "Street Fighter 6", "Cuphead", "Hollow Knight", "Celeste", "Fall Guys", "Fortnite", "Apex Legends", "Overwatch 2", "Destiny 2", "Halo Infinite", "Forza Horizon 5", "Forza Horizon 4", "Trackmania"],
 };
+
+/** The demo's games: what they are, and how the player plays them. */
+type DemoGame = Omit<GameView, "effects" | "adapted" | "current"> & {
+  /** What learning changed, when the game is known well enough. */
+  fitted: Record<string, HapticEffect>;
+};
+
+const DEMO_GAMES: DemoGame[] = [
+  {
+    key: "c:\\program files (x86)\\steam\\steamapps\\common\\brawlhalla\\brawlhalla.exe",
+    name: "Brawlhalla",
+    exe: "Brawlhalla.exe",
+    detected: "fighting",
+    source: "known",
+    chosen: null,
+    learned: 64,
+    fitted: { triangle: "punch" },
+    saved: true,
+  },
+  {
+    key: "d:\\steamlibrary\\steamapps\\common\\turbo kart racers\\tkr.exe",
+    name: "Turbo Kart Racers",
+    exe: "TKR.exe",
+    detected: "racing",
+    source: "steam",
+    chosen: null,
+    learned: 100,
+    fitted: { square: "charge" },
+    saved: true,
+  },
+  {
+    key: "c:\\xboxgames\\helldivers 2\\content\\bin\\helldivers2.exe",
+    name: "Helldivers 2",
+    exe: "helldivers2.exe",
+    detected: "shooter",
+    source: "known",
+    chosen: null,
+    learned: 31,
+    fitted: {},
+    saved: true,
+  },
+  {
+    key: "c:\\users\\me\\games\\cozy farm\\cozyfarm.exe",
+    name: "Cozy Farm",
+    exe: "CozyFarm.exe",
+    detected: null,
+    source: "unknown",
+    chosen: "off",
+    learned: 12,
+    fitted: {},
+    saved: true,
+  },
+];
+
+/** As `games::GameView::new`, for the demo only. */
+function demoGameView(g: DemoGame, current: boolean): GameView {
+  const style = g.chosen ?? g.detected ?? "light";
+  const effects: Record<string, HapticEffect> = {};
+  for (const [input, e] of DEMO_HAPTICS.presets.find((p) => p.style === style)?.effects ?? []) effects[input] = e;
+  const adapted: string[] = [];
+  for (const [input, e] of Object.entries(g.fitted)) {
+    if (input in effects && effects[input] !== e) {
+      effects[input] = e;
+      adapted.push(input);
+    }
+  }
+  const { key, name, exe, detected, source, chosen, learned, saved } = g;
+  return { key, name, exe, detected, source, chosen, learned, effects, adapted, current, saved };
+}
 
 function createDemoApi(): Api {
   const settings: Settings = defaultSettings();
@@ -269,6 +351,30 @@ function createDemoApi(): Api {
   ] as const;
   // Add "?empty" to the URL to start with no controller.
   const order = location.search.includes("empty") ? [] : [0, 1, 2];
+
+  // The games played; add "?nogame" to the URL to have none in front.
+  const games = DEMO_GAMES.map((g) => ({ ...g, fitted: { ...g.fitted } }));
+  let currentGame: string | null = location.search.includes("nogame") ? null : games[0].key;
+  let gameCb: ((g: GameView | null) => void) | null = null;
+  function demoGame(key: string) {
+    const g = games.find((x) => x.key === key);
+    if (!g) throw "unknown game";
+    return g;
+  }
+  function gamesView(): GamesView {
+    const current = games.find((g) => g.key === currentGame);
+    return {
+      current: current ? demoGameView(current, true) : null,
+      games: [...games]
+        .sort((a, b) => Number(b.key === currentGame) - Number(a.key === currentGame))
+        .map((g) => demoGameView(g, g.key === currentGame)),
+    };
+  }
+  function gameChanged(): GamesView {
+    const view = gamesView();
+    gameCb?.(view.current);
+    return view;
+  }
 
   // Press counters, fed by the simulated inputs like the backend's.
   type DemoCounter = { target: string | null; count: number; best: number; times: number[]; held: string[] };
@@ -411,10 +517,10 @@ function createDemoApi(): Api {
         hidhide_installed: false,
         hidhide_error: null,
         platform: "windows",
-        version: "0.5.0",
+        version: "0.6.0",
         demo: true,
         active_game_profile: null,
-        known_game: { name: "Brawlhalla", style: "fighting" },
+        game: gamesView().current,
         conflicts: [],
       };
     },
@@ -517,9 +623,9 @@ function createDemoApi(): Api {
     async checkUpdate() {
       if (!location.search.includes("update")) return null;
       return {
-        version: "0.6.0",
+        version: "0.7.0",
         page: "https://github.com/venatus57/DualBridge/releases",
-        asset: { name: "DualBridge_0.6.0_x64-setup.exe", url: "", size: 1, sha256: null },
+        asset: { name: "DualBridge_0.7.0_x64-setup.exe", url: "", size: 1, sha256: null },
       };
     },
     async installUpdate() {
@@ -565,8 +671,27 @@ function createDemoApi(): Api {
     async hapticsCatalog() {
       return DEMO_HAPTICS;
     },
-    async onGame() {
-      return () => {};
+    async onGame(cb) {
+      gameCb = cb;
+      return () => {
+        gameCb = null;
+      };
+    },
+    async listGames() {
+      return gamesView();
+    },
+    async setGameStyle(key, style) {
+      demoGame(key).chosen = style;
+      return gameChanged();
+    },
+    async relearnGame(key) {
+      Object.assign(demoGame(key), { learned: 0, fitted: {} });
+      return gameChanged();
+    },
+    async forgetGame(key) {
+      games.splice(games.indexOf(demoGame(key)), 1);
+      if (currentGame === key) currentGame = null;
+      return gameChanged();
     },
     async inputHistory(identity) {
       const entries = histories.get(identity);

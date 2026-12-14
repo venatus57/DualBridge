@@ -5,7 +5,9 @@
 //! a light tick for a jump, a knock for an attack, a hum that builds up while
 //! a heavy attack is charged, kicks while a trigger fires... Each input gets
 //! a [`HapticEffect`]. A [`HapticStyle`] picks them all at once, and the
-//! `auto` style follows the game being played ([`known_game`]).
+//! `auto` style follows the game being played: the effects of its genre
+//! ([`crate::games`]), fitted to how the player plays it
+//! ([`crate::learn::AutoEffects`]).
 //!
 //! The effects adapt to how the player plays:
 //!
@@ -27,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::learn::AutoEffects;
 use crate::state::{Buttons, ControllerState};
 
 /// What answers one input.
@@ -69,8 +72,8 @@ impl HapticEffect {
 pub enum HapticStyle {
     /// Only the game's vibrations.
     Off,
-    /// The style of the game being played when DualBridge recognizes it
-    /// ([`known_game`]), nothing otherwise.
+    /// Follows the game being played: the effects of its genre, fitted to
+    /// how the player plays it ([`AutoEffects`]).
     #[default]
     Auto,
     /// Fighting and platform games: jumps, attacks, charged attacks, dodges
@@ -180,17 +183,29 @@ const VOICES: usize = 6;
 pub const FELT: u8 = 40;
 
 /// Inputs with an effect: every button by bit position, then the flick.
-const INPUTS: usize = 24;
+pub(crate) const INPUTS: usize = 24;
 const FLICK_INPUT: usize = INPUTS - 1;
-const BUTTON_MASK: u32 = (1 << FLICK_INPUT) - 1;
+pub(crate) const BUTTON_MASK: u32 = (1 << FLICK_INPUT) - 1;
 
-fn input_index(name: &str) -> Option<usize> {
+/// The index of an input (a button name or [`FLICK`]).
+pub(crate) fn input_index(name: &str) -> Option<usize> {
     if name == FLICK {
         return Some(FLICK_INPUT);
     }
     let b = Buttons::from_name(name)?;
     let i = b.0.trailing_zeros() as usize;
     (i < FLICK_INPUT).then_some(i)
+}
+
+/// The name of an input by index.
+pub(crate) fn input_name(i: usize) -> Option<&'static str> {
+    if i == FLICK_INPUT {
+        return Some(FLICK);
+    }
+    Buttons::ALL
+        .iter()
+        .find(|(b, _)| b.0 == 1 << i)
+        .map(|(_, name)| *name)
 }
 
 /// Settings of the smart vibrations, saved in each profile.
@@ -220,37 +235,35 @@ impl Default for HapticsConfig {
 }
 
 impl HapticsConfig {
-    /// The style in force while a game of style `game` is played: `auto`
-    /// becomes the game's style, or `off` for a game DualBridge doesn't know.
-    pub fn style_for(&self, game: Option<HapticStyle>) -> HapticStyle {
-        match self.style {
-            HapticStyle::Auto => game
-                .filter(|s| HapticStyle::PRESETS.contains(s))
-                .unwrap_or(HapticStyle::Off),
-            style => style,
-        }
-    }
-
-    /// The effect of every input, ready for [`ActionHaptics`].
-    pub fn compile(&self, game: Option<HapticStyle>) -> HapticMap {
+    /// The effect of every input, ready for [`ActionHaptics`]. `game` is
+    /// what the `auto` style plays for the game in the foreground: `None`
+    /// when no game is, and nothing then vibrates for the player's actions.
+    pub fn compile(&self, game: Option<&AutoEffects>) -> HapticMap {
         let mut effects = [HapticEffect::None; INPUTS];
-        let mut set = |name: &str, effect: HapticEffect| {
-            if let Some(i) = input_index(name) {
-                // The flick has no "held" to follow.
-                if i != FLICK_INPUT || effect.is_one_shot() {
-                    effects[i] = effect;
-                }
+        let mut set = |i: usize, effect: HapticEffect| {
+            // The flick has no "held" to follow.
+            if i != FLICK_INPUT || effect.is_one_shot() {
+                effects[i] = effect;
             }
         };
-        match self.style_for(game) {
+        match self.style {
+            HapticStyle::Auto => {
+                for (i, effect) in game.map_or(&[][..], |g| &g.effects[..]).iter().enumerate() {
+                    set(i, *effect);
+                }
+            }
             HapticStyle::Custom => {
                 for (name, effect) in &self.custom {
-                    set(name, *effect);
+                    if let Some(i) = input_index(name) {
+                        set(i, *effect);
+                    }
                 }
             }
             style => {
                 for (name, effect) in style.preset() {
-                    set(name, *effect);
+                    if let Some(i) = input_index(name) {
+                        set(i, *effect);
+                    }
                 }
             }
         }
@@ -291,59 +304,6 @@ impl HapticMap {
     pub fn effect(&self, input: &str) -> HapticEffect {
         input_index(input).map_or(HapticEffect::None, |i| self.effects[i])
     }
-}
-
-/// A game DualBridge recognizes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct KnownGame {
-    pub name: &'static str,
-    pub style: HapticStyle,
-}
-
-/// Games DualBridge recognizes, by executable name (lowercase), with the
-/// style that suits them.
-const KNOWN_GAMES: &[(&str, &str, HapticStyle)] = &[
-    ("brawlhalla.exe", "Brawlhalla", HapticStyle::Fighting),
-    (
-        "streetfighter6.exe",
-        "Street Fighter 6",
-        HapticStyle::Fighting,
-    ),
-    ("cuphead.exe", "Cuphead", HapticStyle::Fighting),
-    ("hollow_knight.exe", "Hollow Knight", HapticStyle::Fighting),
-    ("celeste.exe", "Celeste", HapticStyle::Fighting),
-    (
-        "fallguys_client_game.exe",
-        "Fall Guys",
-        HapticStyle::Fighting,
-    ),
-    (
-        "fortniteclient-win64-shipping.exe",
-        "Fortnite",
-        HapticStyle::Shooter,
-    ),
-    ("r5apex.exe", "Apex Legends", HapticStyle::Shooter),
-    ("overwatch.exe", "Overwatch 2", HapticStyle::Shooter),
-    ("destiny2.exe", "Destiny 2", HapticStyle::Shooter),
-    ("haloinfinite.exe", "Halo Infinite", HapticStyle::Shooter),
-    ("forzahorizon5.exe", "Forza Horizon 5", HapticStyle::Racing),
-    ("forzahorizon4.exe", "Forza Horizon 4", HapticStyle::Racing),
-    ("trackmania.exe", "Trackmania", HapticStyle::Racing),
-];
-
-/// The game an executable (a file name or a full path) belongs to, if
-/// DualBridge recognizes it.
-pub fn known_game(exe: &str) -> Option<KnownGame> {
-    let file = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
-    KNOWN_GAMES
-        .iter()
-        .find(|(e, _, _)| e.eq_ignore_ascii_case(file))
-        .map(|&(_, name, style)| KnownGame { name, style })
-}
-
-/// Names of the games DualBridge recognizes.
-pub fn known_game_names() -> impl Iterator<Item = &'static str> {
-    KNOWN_GAMES.iter().map(|(_, name, _)| *name)
 }
 
 /// Puts an action's vibration over the game's so both can be felt: a tick
@@ -867,35 +827,37 @@ mod tests {
 
     #[test]
     fn styles_follow_the_game() {
+        use crate::learn::UsageStats;
         let auto = HapticsConfig::default();
         assert_eq!(auto.style, HapticStyle::Auto);
-        let brawlhalla =
-            known_game(r"C:\Program Files (x86)\Steam\steamapps\common\Brawlhalla\Brawlhalla.exe")
-                .unwrap();
-        assert_eq!(brawlhalla.name, "Brawlhalla");
-        assert_eq!(brawlhalla.style, HapticStyle::Fighting);
-        assert!(known_game("notepad.exe").is_none());
+        let (_, style) = crate::games::known("Brawlhalla.exe").unwrap();
+        let brawlhalla = AutoEffects::new(Some(style), &UsageStats::default());
 
-        let map = auto.compile(Some(brawlhalla.style));
+        let map = auto.compile(Some(&brawlhalla));
         assert_eq!(map.effect("circle"), HapticEffect::Charge);
         assert_eq!(map.effect(FLICK), HapticEffect::Tap);
-        // An unknown game gets nothing more than its own vibrations.
+        // No game in the foreground: only the game's own vibrations.
         assert!(auto.compile(None).is_off());
         assert!(HapticsConfig {
             style: HapticStyle::Off,
             ..HapticsConfig::default()
         }
-        .compile(Some(HapticStyle::Fighting))
+        .compile(Some(&brawlhalla))
         .is_off());
         // A fixed style ignores the game.
         let shooter = HapticsConfig {
             style: HapticStyle::Shooter,
             ..HapticsConfig::default()
         };
+        let racing = AutoEffects::new(Some(HapticStyle::Racing), &UsageStats::default());
         assert_eq!(
-            shooter.compile(Some(HapticStyle::Racing)).effect("r2"),
+            shooter.compile(Some(&racing)).effect("r2"),
             HapticEffect::Burst
         );
+        // Every input has a name, and back.
+        for i in 0..INPUTS {
+            assert_eq!(input_index(input_name(i).unwrap()), Some(i));
+        }
         // Unknown inputs are ignored, and the flick only takes one-shot
         // effects.
         let map = custom(&[
