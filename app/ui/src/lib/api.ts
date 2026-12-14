@@ -517,7 +517,7 @@ function createDemoApi(): Api {
         hidhide_installed: false,
         hidhide_error: null,
         platform: "windows",
-        version: "0.5.0",
+        version: "0.6.0",
         demo: true,
         active_game_profile: null,
         game: gamesView().current,
@@ -623,9 +623,9 @@ function createDemoApi(): Api {
     async checkUpdate() {
       if (!location.search.includes("update")) return null;
       return {
-        version: "0.6.0",
+        version: "0.7.0",
         page: "https://github.com/venatus57/DualBridge/releases",
-        asset: { name: "DualBridge_0.6.0_x64-setup.exe", url: "", size: 1, sha256: null },
+        asset: { name: "DualBridge_0.7.0_x64-setup.exe", url: "", size: 1, sha256: null },
       };
     },
     async installUpdate() {
