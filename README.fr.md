@@ -80,14 +80,6 @@ Pas assez de manettes ? Jusqu'à 4 téléphones sur le même Wi-Fi scannent un Q
   <img src="docs/images/phone.fr.webp" width="82%" alt="Un téléphone tenu à l'horizontale devenu manette : un stick à gauche, A, B, X et Y à droite, gâchettes et boutons de tranche en haut">
 </p>
 
-### Des vibrations qui apprennent chaque jeu
-
-En plus des vibrations du jeu, la manette répond à vos propres gestes : un petit coup quand vous sautez, un choc quand vous frappez, un grondement pendant que vous chargez une attaque. En mode **Automatique**, DualBridge reconnaît le jeu que vous lancez (par son programme, ses tags Steam ou son nom), choisit des effets adaptés à son genre et apprend votre façon d'y jouer : une touche martelée frappe comme un combo, une touche maintenue se charge.
-
-<p align="center">
-  <img src="docs/images/vibration.fr.webp" width="100%" alt="Les réglages de vibration : le mode Automatique a reconnu Brawlhalla comme un jeu de combat et apprend la façon d'y jouer">
-</p>
-
 ### Pensé pour les jeux de combat et de plateforme
 
 - **Directions nettes avec déclenchement rapide** : le stick fonctionne comme les flèches d'un clavier, et une direction s'active dès que vous poussez un peu et se relâche dès que vous relâchez un peu. Dashs et demi-tours plus rapides.
@@ -115,6 +107,7 @@ Un petit assistant vérifie les pilotes, trouve votre manette et choisit sa coul
 ### Et aussi
 
 - **Profils** : réassignation des boutons, zones mortes et courbes des sticks, réglages des gâchettes, gâchettes adaptatives de la DualSense et vibrations, avec changement automatique pour les jeux associés.
+- **Vibrations du jeu** : les vibrations envoyées par les jeux arrivent sur chaque manette, avec la force que vous choisissez pour chaque profil.
 - **Appairage Bluetooth depuis l'app** (Windows) : trouvez les manettes en mode appairage, appairez-les, ou oubliez celle qui ne se reconnecte plus.
 - **Batterie** : niveau de chaque manette, économiseur de batterie, extinction depuis l'app et extinction automatique en cas d'inactivité.
 - **Alertes sur la manette** : elle clignote et vibre à 15 % et à 5 % de batterie, s'allume en vert une fois chargée, et les autres clignotent quand la manette d'un joueur se déconnecte.
