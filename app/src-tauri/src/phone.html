@@ -479,7 +479,7 @@
     <span class="spacer"></span>
     <button class="small" id="mode"></button>
     <button class="small" id="size"></button>
-    <button class="small" id="buzz" style="display: none"></button>
+    <button class="small" id="buzz"></button>
     <button class="small" id="full">⛶</button>
     <span class="dot" id="dot"></span>
   </header>
@@ -530,8 +530,6 @@
 
 <script>
   "use strict";
-  // Personal build: the phone never vibrates either.
-  try { Object.defineProperty(navigator, "vibrate", { value: undefined }); } catch (e) {}
   // DualBridge phone controller: sends buttons and stick to the PC over a
   // WebSocket, as an 8-byte report: buttons (XInput bits, LE), left
   // trigger, right trigger, stick X and Y (LE, -32768..32767, Y up).

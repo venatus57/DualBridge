@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dualbridge_core::calibration::CalibratedMotion;
-use dualbridge_core::haptics::{self, ActionHaptics, HapticMap, HapticStyle};
+use dualbridge_core::haptics::{self, ActionHaptics, HapticMap, HapticStyle, HapticsConfig};
 use dualbridge_core::learn::{UsageRecorder, UsageStats};
 use dualbridge_core::lighting::{slot_color, LightingContext};
 use dualbridge_core::mapping::{Mapper, XInputState};
@@ -92,17 +92,22 @@ fn unpack_motors(v: u32) -> (u8, u8) {
     ((v >> 8) as u8, v as u8)
 }
 
-/// Personal build with every vibration switched off: the game's, the smart
-/// ones, the signals' and the triggers'. The tests keep them on, to go on
-/// checking the rest of the engine around them.
-const NO_VIBRATION: bool = !cfg!(test);
+/// Whether controllers vibrate for the player's own actions, fitted to each
+/// game. Off in this personal build: controllers vibrate as in 0.4.0 (the
+/// game's own rumble, the alerts, the triggers). The tests keep it on, to go
+/// on checking the code behind it.
+const SMART_VIBRATIONS: bool = cfg!(test);
 
-/// A trigger's effect, unless it is a vibration this build switches off.
-fn allowed_trigger(effect: TriggerEffect) -> TriggerEffect {
-    match effect {
-        TriggerEffect::Vibration { .. } if NO_VIBRATION => TriggerEffect::Off,
-        e => e,
+/// The profile's smart vibrations, none when they are off.
+fn haptic_map(profile: &Profile, game: Option<&haptics::AutoEffects>) -> HapticMap {
+    if SMART_VIBRATIONS {
+        return profile.haptics.compile(game);
     }
+    HapticsConfig {
+        style: HapticStyle::Off,
+        ..HapticsConfig::default()
+    }
+    .compile(None)
 }
 
 /// Everything that makes a controller vibrate, mixed: the game (through its
@@ -128,7 +133,8 @@ impl RumbleLink {
         self.enabled.store(p.rumble, Ordering::Relaxed);
         let s = (p.rumble_strength.clamp(0.0, 1.0) * 1000.0) as u32;
         self.strength.store(s, Ordering::Relaxed);
-        self.boost.store(p.haptics.boost_game, Ordering::Relaxed);
+        self.boost
+            .store(SMART_VIBRATIONS && p.haptics.boost_game, Ordering::Relaxed);
         // The game may be vibrating right now.
         self.flush();
     }
@@ -166,12 +172,6 @@ impl RumbleLink {
     /// The game's rumble as the profile wants it, the actions' over it so
     /// both are felt, and the signals on top.
     fn mix_into(&self, o: &mut OutputState) {
-        // Personal build: every vibration is off (game, smart, signals).
-        if NO_VIBRATION {
-            o.rumble_strong = 0;
-            o.rumble_weak = 0;
-            return;
-        }
         let (game_strong, game_weak) = unpack_motors(self.game.load(Ordering::Relaxed));
         let (action_strong, action_weak) = unpack_motors(self.action.load(Ordering::Relaxed));
         let (signal_strong, signal_weak) = unpack_motors(self.signal.load(Ordering::Relaxed));
@@ -843,10 +843,7 @@ fn battery_alert(
 
 fn output_for(profile: &Profile, model: Model) -> OutputState {
     let (left, right) = if model.is_dualsense() {
-        (
-            allowed_trigger(profile.left_trigger),
-            allowed_trigger(profile.right_trigger),
-        )
+        (profile.left_trigger, profile.right_trigger)
     } else {
         (TriggerEffect::Off, TriggerEffect::Off)
     };
@@ -1292,6 +1289,10 @@ impl Engine {
     /// once known (a second later). Applies the profiles and returns `true`
     /// when the game changed.
     fn follow_game(&self, exe: Option<&str>) -> bool {
+        // Only the smart vibrations need to know the game.
+        if !SMART_VIBRATIONS {
+            return false;
+        }
         let followed = {
             let mut games = self.shared.games.lock().unwrap();
             match exe {
@@ -1343,8 +1344,7 @@ impl Engine {
         for links in self.shared.pads.lock().unwrap().values() {
             play.add(&std::mem::take(&mut *links.usage.lock().unwrap()));
         }
-        // Learning only serves the smart vibrations.
-        if NO_VIBRATION {
+        if !SMART_VIBRATIONS {
             return false;
         }
         let changed = {
@@ -1579,8 +1579,8 @@ impl Engine {
                 o.player_led_brightness = frame.player_led_brightness;
                 o.mic_led = frame.mic_led;
                 if dualsense {
-                    o.left_trigger = allowed_trigger(profile.left_trigger);
-                    o.right_trigger = allowed_trigger(profile.right_trigger);
+                    o.left_trigger = profile.left_trigger;
+                    o.right_trigger = profile.right_trigger;
                 }
             });
         }
@@ -1597,7 +1597,7 @@ impl Engine {
             let p = settings.profile_for(identity, game.as_deref());
             links
                 .mapper
-                .set(p.mapping.compile(), p.haptics.compile(effects.as_ref()));
+                .set(p.mapping.compile(), haptic_map(p, effects.as_ref()));
             links.rumble.set_profile(p);
             links.mouse.set(
                 settings.touch_mouse.contains(identity),
@@ -1998,7 +1998,7 @@ impl EngineShared {
             );
             (p, out)
         };
-        let haptic_map = profile.haptics.compile(self.current_effects().as_ref());
+        let haptic_map = haptic_map(&profile, self.current_effects().as_ref());
         let usage = Arc::new(Mutex::new(UsageStats::default()));
         let cell = Arc::new(MapperCell::default());
         cell.set(profile.mapping.compile(), haptic_map);
