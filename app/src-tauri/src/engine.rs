@@ -92,6 +92,19 @@ fn unpack_motors(v: u32) -> (u8, u8) {
     ((v >> 8) as u8, v as u8)
 }
 
+/// Personal build with every vibration switched off: the game's, the smart
+/// ones, the signals' and the triggers'. The tests keep them on, to go on
+/// checking the rest of the engine around them.
+const NO_VIBRATION: bool = !cfg!(test);
+
+/// A trigger's effect, unless it is a vibration this build switches off.
+fn allowed_trigger(effect: TriggerEffect) -> TriggerEffect {
+    match effect {
+        TriggerEffect::Vibration { .. } if NO_VIBRATION => TriggerEffect::Off,
+        e => e,
+    }
+}
+
 /// Everything that makes a controller vibrate, mixed: the game (through its
 /// virtual pad), the player's own actions (smart vibrations) and the app's
 /// signals. Each source only stores its latest value; whoever changes one
@@ -153,6 +166,12 @@ impl RumbleLink {
     /// The game's rumble as the profile wants it, the actions' over it so
     /// both are felt, and the signals on top.
     fn mix_into(&self, o: &mut OutputState) {
+        // Personal build: every vibration is off (game, smart, signals).
+        if NO_VIBRATION {
+            o.rumble_strong = 0;
+            o.rumble_weak = 0;
+            return;
+        }
         let (game_strong, game_weak) = unpack_motors(self.game.load(Ordering::Relaxed));
         let (action_strong, action_weak) = unpack_motors(self.action.load(Ordering::Relaxed));
         let (signal_strong, signal_weak) = unpack_motors(self.signal.load(Ordering::Relaxed));
@@ -824,7 +843,10 @@ fn battery_alert(
 
 fn output_for(profile: &Profile, model: Model) -> OutputState {
     let (left, right) = if model.is_dualsense() {
-        (profile.left_trigger, profile.right_trigger)
+        (
+            allowed_trigger(profile.left_trigger),
+            allowed_trigger(profile.right_trigger),
+        )
     } else {
         (TriggerEffect::Off, TriggerEffect::Off)
     };
@@ -1321,6 +1343,10 @@ impl Engine {
         for links in self.shared.pads.lock().unwrap().values() {
             play.add(&std::mem::take(&mut *links.usage.lock().unwrap()));
         }
+        // Learning only serves the smart vibrations.
+        if NO_VIBRATION {
+            return false;
+        }
         let changed = {
             let mut games = self.shared.games.lock().unwrap();
             games.add_play(&play);
@@ -1553,8 +1579,8 @@ impl Engine {
                 o.player_led_brightness = frame.player_led_brightness;
                 o.mic_led = frame.mic_led;
                 if dualsense {
-                    o.left_trigger = profile.left_trigger;
-                    o.right_trigger = profile.right_trigger;
+                    o.left_trigger = allowed_trigger(profile.left_trigger);
+                    o.right_trigger = allowed_trigger(profile.right_trigger);
                 }
             });
         }

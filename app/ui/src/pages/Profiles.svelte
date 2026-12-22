@@ -119,7 +119,7 @@
 
   const pct = (v: number) => `${Math.round(v * 100)} %`;
   const tabs = $derived(
-    (["general", "buttons", "sticks", "triggers", "vibration"] as Tab[]).map((v) => ({
+    (["general", "buttons", "sticks", "triggers"] as Tab[]).map((v) => ({
       value: v,
       label: t(`profiles.section.${v}` as Key),
     })),

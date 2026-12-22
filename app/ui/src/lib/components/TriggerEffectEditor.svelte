@@ -12,7 +12,7 @@
 
   type Mode = "off" | "feedback" | "weapon" | "vibration";
   const modes = $derived(
-    (["off", "feedback", "weapon", "vibration"] as Mode[]).map((m) => ({ value: m, label: t(`trigger.${m}` as Key) })),
+    (["off", "feedback", "weapon"] as Mode[]).map((m) => ({ value: m, label: t(`trigger.${m}` as Key) })),
   );
 
   function setMode(m: Mode) {
@@ -31,7 +31,7 @@
 
 <div class="stack">
   <h3 class="section-title">{title}</h3>
-  <Segmented options={modes} value={effect.mode === "raw" ? "off" : effect.mode} onchange={setMode} />
+  <Segmented options={modes} value={effect.mode === "raw" || effect.mode === "vibration" ? "off" : effect.mode} onchange={setMode} />
   {#if effect.mode === "feedback"}
     {@const e = effect}
     <Slider label={t("trigger.position")} value={e.position} min={0} max={9} step={1} format={zone} onchange={(v) => onchange({ ...e, position: v })} />
@@ -41,10 +41,5 @@
     <Slider label={t("trigger.start")} value={e.start} min={2} max={7} step={1} format={zone} onchange={(v) => onchange({ ...e, start: v, end: Math.max(e.end, v + 1) })} />
     <Slider label={t("trigger.end")} value={e.end} min={3} max={8} step={1} format={zone} onchange={(v) => onchange({ ...e, end: Math.max(v, e.start + 1) })} />
     <Slider label={t("trigger.strength")} value={e.strength} min={1} max={8} step={1} onchange={(v) => onchange({ ...e, strength: v })} />
-  {:else if effect.mode === "vibration"}
-    {@const e = effect}
-    <Slider label={t("trigger.position")} value={e.position} min={0} max={9} step={1} format={zone} onchange={(v) => onchange({ ...e, position: v })} />
-    <Slider label={t("trigger.amplitude")} value={e.amplitude} min={1} max={8} step={1} onchange={(v) => onchange({ ...e, amplitude: v })} />
-    <Slider label={t("trigger.frequency")} value={e.frequency} min={1} max={255} step={1} onchange={(v) => onchange({ ...e, frequency: v })} />
   {/if}
 </div>

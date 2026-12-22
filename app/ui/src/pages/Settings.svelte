@@ -116,12 +116,6 @@
           checked={s.notifications.charged}
           onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, charged: v } }))}
         />
-        <Toggle
-          label={t("settings.alerts.vibrate")}
-          hint={t("settings.alerts.vibrate.hint")}
-          checked={s.notifications.vibrate}
-          onchange={(v) => change(api.setPreferences({ notifications: { ...s.notifications, vibrate: v } }))}
-        />
       </div>
 
       <div class="card stack">
