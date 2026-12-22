@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use dualbridge_core::haptics::{HapticEffect, HapticStyle};
 use dualbridge_core::lighting::{LightingConfig, LightingContext};
 use dualbridge_core::profile::Profile;
 use dualbridge_core::state::{Battery, Charging};
@@ -15,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::{ControllerView, Engine};
-use crate::games::GameView;
 use crate::party::Party;
 use crate::settings::{Notifications, Settings};
 use crate::update::{self, UpdateInfo};
@@ -33,8 +31,6 @@ pub struct Overview {
     pub version: &'static str,
     pub demo: bool,
     pub active_game_profile: Option<String>,
-    /// The game being played (the "auto" vibration style follows it).
-    pub game: Option<GameView>,
     /// Other controller programs running (DS4Windows...), which cause
     /// duplicates in games.
     pub conflicts: Vec<&'static str>,
@@ -62,79 +58,8 @@ pub fn get_overview(engine: EngineState) -> Overview {
         version: env!("CARGO_PKG_VERSION"),
         demo: engine.demo,
         active_game_profile: engine.active_game_profile(),
-        game: engine.game(),
         conflicts: engine.conflicts(),
     }
-}
-
-/// A ready-made vibration style and its effects, by input name.
-#[derive(Serialize)]
-pub struct HapticPreset {
-    pub style: HapticStyle,
-    pub effects: &'static [(&'static str, HapticEffect)],
-}
-
-/// What the vibration settings offer: the ready-made styles.
-#[derive(Serialize)]
-pub struct HapticsCatalog {
-    pub presets: Vec<HapticPreset>,
-}
-
-#[tauri::command(async)]
-pub fn haptics_catalog() -> HapticsCatalog {
-    HapticsCatalog {
-        presets: HapticStyle::PRESETS
-            .iter()
-            .map(|&style| HapticPreset {
-                style,
-                effects: style.preset(),
-            })
-            .collect(),
-    }
-}
-
-/// The game being played, and every game played (that one first).
-#[derive(Serialize)]
-pub struct GamesView {
-    pub current: Option<GameView>,
-    pub games: Vec<GameView>,
-}
-
-fn games_view(engine: &Engine) -> GamesView {
-    GamesView {
-        current: engine.game(),
-        games: engine.games(),
-    }
-}
-
-#[tauri::command(async)]
-pub fn list_games(engine: EngineState) -> GamesView {
-    games_view(&engine)
-}
-
-/// The style a game's vibrations follow: a ready-made one, `off`, or none
-/// for its genre's.
-#[tauri::command(async)]
-pub fn set_game_style(
-    engine: EngineState,
-    key: String,
-    style: Option<HapticStyle>,
-) -> Result<GamesView, String> {
-    engine.set_game_style(&key, style)?;
-    Ok(games_view(&engine))
-}
-
-/// Learns how a game is played from scratch.
-#[tauri::command(async)]
-pub fn relearn_game(engine: EngineState, key: String) -> Result<GamesView, String> {
-    engine.relearn_game(&key)?;
-    Ok(games_view(&engine))
-}
-
-#[tauri::command(async)]
-pub fn forget_game(engine: EngineState, key: String) -> Result<GamesView, String> {
-    engine.forget_game(&key)?;
-    Ok(games_view(&engine))
 }
 
 #[tauri::command(async)]

@@ -97,66 +97,6 @@ export type TriggerEffect =
   | { mode: "vibration"; position: number; amplitude: number; frequency: number }
   | { mode: "raw"; bytes: number[] };
 
-/** What answers one input (`haptics::HapticEffect`). */
-export type HapticEffect = "none" | "tap" | "punch" | "heavy" | "double" | "charge" | "burst" | "engine";
-
-/** A set of effects for every input (`haptics::HapticStyle`). */
-export type HapticStyle = "off" | "auto" | "fighting" | "shooter" | "racing" | "light" | "custom";
-
-/** Smart vibrations: the controller answers the player's own actions (`haptics::HapticsConfig`). */
-export interface HapticsConfig {
-  style: HapticStyle;
-  /** 0 to 1. */
-  strength: number;
-  /** Makes weak game vibrations strong enough to be felt. */
-  boost_game: boolean;
-  /** Effects of the custom style, by input name (button names and "flick"). */
-  custom: Record<string, HapticEffect>;
-}
-
-/** A ready-made style and its effects (`commands::HapticPreset`). */
-export interface HapticPreset {
-  style: HapticStyle;
-  effects: [string, HapticEffect][];
-}
-
-/** What the vibration settings offer (`commands::HapticsCatalog`). */
-export interface HapticsCatalog {
-  presets: HapticPreset[];
-}
-
-/** Where a game's genre comes from (`games::Source`). */
-export type GameSource = "known" | "steam" | "name" | "unknown";
-
-/** A game, as DualBridge knows it (`games::GameView`). */
-export interface GameView {
-  key: string;
-  name: string;
-  /** The executable's file name. */
-  exe: string;
-  /** The style its genre calls for; null when the genre is unknown. */
-  detected: HapticStyle | null;
-  source: GameSource;
-  /** The style the player chose for it, over the detected one. */
-  chosen: HapticStyle | null;
-  /** How well the player's way of playing it is known, 0 to 100. */
-  learned: number;
-  /** The effects the "auto" style plays for it, by input name. */
-  effects: Record<string, HapticEffect>;
-  /** Inputs whose effect was fitted to how the player uses them. */
-  adapted: string[];
-  /** It is the game being played. */
-  current: boolean;
-  /** Played with a controller, so remembered. */
-  saved: boolean;
-}
-
-/** The game being played, and every game played (`commands::GamesView`). */
-export interface GamesView {
-  current: GameView | null;
-  games: GameView[];
-}
-
 export interface Profile {
   version: number;
   name: string;
@@ -165,7 +105,6 @@ export interface Profile {
   virtual_kind: "xbox360" | "none";
   rumble: boolean;
   rumble_strength: number;
-  haptics: HapticsConfig;
   left_trigger: TriggerEffect;
   right_trigger: TriggerEffect;
   games: string[];
@@ -373,8 +312,6 @@ export interface Overview {
   version: string;
   demo: boolean;
   active_game_profile: string | null;
-  /** The game being played (the "auto" vibrations follow it). */
-  game: GameView | null;
   /** Other controller programs running (DS4Windows...). */
   conflicts: string[];
 }

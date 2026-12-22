@@ -80,14 +80,6 @@ Not enough controllers? Up to 4 phones on the same Wi-Fi scan a QR code and beco
   <img src="docs/images/phone.en.webp" width="82%" alt="A phone turned sideways into a controller: a stick on the left, A, B, X and Y on the right, triggers and bumpers on top">
 </p>
 
-### Vibrations that learn each game
-
-On top of the game's own rumble, the controller answers your moves: a tap when you jump, a knock when you hit, a hum while you charge an attack. In **Automatic**, DualBridge recognizes the game you launch (from its program, its Steam tags or its name), picks effects for its genre, and learns how you play it: a button you mash hits like a combo, one you hold charges up.
-
-<p align="center">
-  <img src="docs/images/vibration.en.webp" width="100%" alt="Vibration settings: Automatic mode has recognized Brawlhalla as a fighting game and is learning how it is played">
-</p>
-
 ### Made for fighting and platform games
 
 - **Sharp directions with rapid trigger**: the stick works like arrow keys, and a direction turns on as soon as you push and off as soon as you ease off. Faster dashes and turnarounds.
@@ -115,6 +107,7 @@ A short assistant checks the drivers, finds your controller and picks its color.
 ### And also
 
 - **Profiles**: button remapping, stick dead zones and curves, trigger settings, DualSense adaptive triggers and vibration, switched automatically for the games you link.
+- **Vibration from the game**: the rumble games send reaches every controller, at the strength you choose for each profile.
 - **Bluetooth pairing from the app** (Windows): find controllers in pairing mode, pair them, or forget one that no longer reconnects.
 - **Battery**: level for each controller, battery saver, switch off from the app, and automatic switch-off when idle.
 - **Alerts on the controller**: it flashes and vibrates at 15% and 5% battery, glows green once charged, and the others flash when a player's controller drops.

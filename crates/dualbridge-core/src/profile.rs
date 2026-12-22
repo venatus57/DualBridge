@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::haptics::HapticsConfig;
 use crate::lighting::LightingConfig;
 use crate::mapping::MappingConfig;
 use crate::output::TriggerEffect;
@@ -38,8 +37,6 @@ pub struct Profile {
     pub rumble: bool,
     /// Rumble strength, 0 to 1.
     pub rumble_strength: f32,
-    /// Vibrations that answer the player's own actions.
-    pub haptics: HapticsConfig,
     /// DualSense adaptive trigger effects.
     pub left_trigger: TriggerEffect,
     pub right_trigger: TriggerEffect,
@@ -58,7 +55,6 @@ impl Default for Profile {
             virtual_kind: VirtualKind::Xbox360,
             rumble: true,
             rumble_strength: 1.0,
-            haptics: HapticsConfig::default(),
             left_trigger: TriggerEffect::Off,
             right_trigger: TriggerEffect::Off,
             games: Vec::new(),
@@ -177,5 +173,19 @@ mod tests {
         assert_eq!(p.scale_rumble(200), 100);
         p.rumble = false;
         assert_eq!(p.scale_rumble(200), 0);
+    }
+
+    /// Versions 0.5 and 0.6 saved smart vibrations: they are gone, and the
+    /// rest of the profile is kept.
+    #[test]
+    fn profiles_with_smart_vibrations_still_load() {
+        let json = r#"{"name":"Brawl","rumble":true,"rumble_strength":0.5,
+            "haptics":{"style":"custom","strength":0.8,"boost_game":true,
+            "custom":{"square":"punch"}},"games":["Brawlhalla.exe"]}"#;
+        let p: Profile = serde_json::from_str(json).unwrap();
+        assert_eq!(p.name, "Brawl");
+        assert_eq!(p.rumble_strength, 0.5);
+        assert_eq!(p.games, ["Brawlhalla.exe"]);
+        assert!(!serde_json::to_string(&p).unwrap().contains("haptics"));
     }
 }

@@ -60,7 +60,8 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
 - [ ] Battery percentage and charging icon are plausible.
 - [ ] Windows "Set up USB game controllers" (`joy.cpl`) shows an Xbox 360
       controller that follows the PlayStation controller.
-- [ ] A game using XInput works; vibration from the game reaches the controller.
+- [ ] A game using XInput works; vibration from the game reaches the controller,
+      at the strength set in Profiles > Vibration, and pressing buttons adds none.
 - [ ] With HidHide installed (exclusive mode is on by default), games no
       longer see the PlayStation controller: in a game that supports both
       kinds (Brawlhalla, for example) each player gets exactly one controller.
@@ -103,37 +104,6 @@ For each of DualShock 4 (v1 / v2) and DualSense (and Edge if available):
       the best follow; "Reset" and "Other button" work.
 - [ ] Counting goes on while the card shows the controller or the history
       (a dot on the target button).
-
-## Smart vibrations
-
-- [ ] Profiles > Vibration, style "Fighting": cross gives a light tap, square
-      a knock, holding circle hums more and more and hits on release; three
-      quick hits in a row feel stronger.
-- [ ] "Shooter": holding R2 rattles like a burst. "Racing": R2 hums with the
-      trigger's travel and surges when pressed quickly.
-- [ ] "Automatic": with Brawlhalla in the foreground, Profiles > Vibration
-      shows "Brawlhalla, recognized by DualBridge, Fighting" and the fighting
-      effects play; with no game in front, nothing extra vibrates.
-- [ ] A Steam game DualBridge does not know (a racing or shooter game) gets
-      its genre from its Steam tags ("Genre from its Steam tags"); a game from
-      another store shows its real name, read from the program or its folder
-      (not a file name like "CozyFarm-Win64-Shipping").
-- [ ] Browsers, Discord, Spotify, VS Code, Notion and the like never show up
-      as a game, not even after playing with a controller in them.
-- [ ] Learning: in a fighting game, mash one button and hold another for a
-      while; after a minute of play the "learning" bar moves, and the button
-      mashed punches while the one held charges ("Adapted" next to them).
-      "Relearn" starts over at 0 %.
-- [ ] Profiles > Vibration > Games played lists the games played (the one in
-      front marked "Playing"); changing a game's vibrations there applies at
-      once; "Forget this game" needs two clicks.
-- [ ] Quit DualBridge, start it again: the games played and what was learned
-      are still there (`games.json` next to `settings.json`).
-- [ ] The game's own vibration still comes through and adds to the actions';
-      "Make faint vibrations felt" makes a light in-game rumble noticeable.
-- [ ] Felt on a DualShock 4, a DualSense (USB and Bluetooth) and a Pro
-      Controller.
-- [ ] The latency shown on the card does not change with smart vibrations on.
 
 ## Lighting
 

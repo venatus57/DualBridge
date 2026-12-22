@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
 IMAGES = HERE.parent.parent / "docs" / "images"
 
-SCREENS = ["welcome", "controllers", "history", "lighting", "sticks", "vibration", "party", "phones", "settings"]
+SCREENS = ["welcome", "controllers", "history", "lighting", "sticks", "party", "phones", "settings"]
 QUALITY = 90
 
 

@@ -95,8 +95,6 @@ app/
 - [x] Stick and trigger deadzones and response curves
 - [x] Touchpad as mouse: one finger moves the pointer, two fingers scroll, click and two-finger right click, per controller (Windows; needs a hardware test)
 - [ ] Gyro aiming (gyro to mouse or right stick)
-- [x] Smart vibrations: the controller answers the player's own presses (tap, punch, charge, burst, engine...) in a style per game (fighting, shooter, racing), picked automatically for recognized games and mixed with the game's own rumble on the input thread (the feel needs a hardware test)
-- [x] Automatic vibrations for every game: the genre of an unknown game is guessed from its executable (version information, Steam tags, its name), programs that are not games (Electron apps, browsers, tools) are left out, and DualBridge learns per game how each button is used (mashed, held, kept down, trigger eased, fired while aiming) to fit the effects; the games played are kept in `games.json` (Steam detection and the feel need a real-PC test)
 
 ### M6b — Nintendo controllers
 - [x] Switch Pro Controller (USB and Bluetooth): setup sequence, full reports, stick calibration from SPI flash, HD rumble, player LEDs

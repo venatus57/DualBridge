@@ -1,6 +1,6 @@
 // Default values matching `Default` implementations on the Rust side.
 
-import type { HapticsConfig, LightingConfig, MappingConfig, Party, Profile, Rgb, Settings } from "./types";
+import type { LightingConfig, MappingConfig, Party, Profile, Rgb, Settings } from "./types";
 
 export const SLOT_COLORS: Rgb[] = [
   { r: 0, g: 64, b: 255 },
@@ -67,11 +67,6 @@ export function defaultMapping(): MappingConfig {
   };
 }
 
-/** As `HapticsConfig::default`: the style follows the game. */
-export function defaultHaptics(): HapticsConfig {
-  return { style: "auto", strength: 0.8, boost_game: false, custom: {} };
-}
-
 export function defaultProfile(name = "Default"): Profile {
   return {
     version: 1,
@@ -81,7 +76,6 @@ export function defaultProfile(name = "Default"): Profile {
     virtual_kind: "xbox360",
     rumble: true,
     rumble_strength: 1,
-    haptics: defaultHaptics(),
     left_trigger: { mode: "off" },
     right_trigger: { mode: "off" },
     games: [],

@@ -24,7 +24,7 @@ const TEXT = {
     phoneName: "Leo",
     kicker: "PS4 · PS5 · Switch Pro → PC",
     tagline: "Your PlayStation and Switch Pro controllers, in every PC game.",
-    chips: ["Up to 8 controllers", "Lightbar colors", "Party mode", "Vibrations that learn"],
+    chips: ["Up to 8 controllers", "Lightbar colors", "Party mode", "Phones as controllers"],
   },
   fr: {
     locale: "fr-FR",
@@ -38,7 +38,7 @@ const TEXT = {
     phoneName: "Léa",
     kicker: "PS4 · PS5 · Switch Pro → PC",
     tagline: "Vos manettes PlayStation et Switch Pro, dans tous les jeux PC.",
-    chips: ["Jusqu'à 8 manettes", "Couleur par manette", "Mode soirée", "Vibrations qui apprennent"],
+    chips: ["Jusqu'à 8 manettes", "Couleur par manette", "Mode soirée", "Téléphones-manettes"],
   },
 };
 
@@ -223,10 +223,6 @@ async function appShots(browser, lang, errors) {
   await page.getByText(T.sharp).first().click();
   await wait(800);
   await shot("sticks");
-  await page.getByRole("radio", { name: /^Vibrations?$/ }).click();
-  await wait(1000);
-  await scroll(250);
-  await shot("vibration");
 
   await go("party");
   await page.getByRole("button", { name: T.draw }).click();
